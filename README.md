@@ -109,7 +109,7 @@ The startup script:
 3. Bind-mounts the settings files and tvservice binary.
 4. Stops and starts tvservice with `DEBUG_STATUS=0`.
 5. Restarts SettingsService and SAM, so the settings descriptors and app metadata reload.
-6. Restores the foreground app and picture dimension if an HDMI input was active.
+6. Restores the foreground app captured before the service restarts, unless it was Home.
 7. Removes `.apply-pending` and logs to `/home/root/lg-e8-hgig/startup.log`.
 
 If the TV reboots before step 7, the next boot sees `.apply-pending` and creates `.disabled` instead of applying the patch again. Delete `.disabled` to re-enable the hook:
