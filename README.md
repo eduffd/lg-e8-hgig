@@ -118,7 +118,7 @@ If the TV reboots before step 7, the next boot sees `.apply-pending` and creates
 ssh root@192.168.0.103 'rm -f /home/root/lg-e8-hgig/.disabled'
 ```
 
-The boot hook runs during the webOS Brew startup hooks and takes about 20 seconds. It restarts tvservice, SettingsService, and SAM, which can briefly interrupt an active HDMI picture during the restart. The foreground input is restored afterwards.
+The boot hook runs during the webOS Brew startup hooks and takes about 25 seconds. It stops tvservice, waits for the HDMI receiver teardown to settle before starting it again, and restarts SettingsService and SAM, which can briefly interrupt an active HDMI picture. The foreground input is restored afterwards.
 
 ## Uninstall
 
