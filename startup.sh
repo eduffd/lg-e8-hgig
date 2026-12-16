@@ -159,6 +159,12 @@ restart_tvservice() {
         sleep 1
         n=$((n + 1))
     done
+    while find_tvpid >/dev/null 2>&1; do
+        [ "$n" -ge 20 ] && return 1
+        sleep 1
+        n=$((n + 1))
+    done
+    sleep 6
     log "starting tvservice"
     initctl start tvservice DEBUG_STATUS=0 >/dev/null 2>&1 || return 1
     n=0
