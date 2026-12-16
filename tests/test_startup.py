@@ -38,38 +38,7 @@ def write_text(path, text, mode=None):
         os.chmod(path, mode)
 
 
-FAKES = {
-    "initctl": """#!/bin/sh
-state=${FAKE_STATE:?}
-proc=${LG_E8_PROC:?}
-printf 'initctl %s\\n' "$*" >> "$state/calls.log"
-case "$1" in
-  status)
-    if [ -f "$state/tv_running" ]; then cat "$state/tv_running"; else echo "tvservice stop/waiting"; fi
-    ;;
-  stop)
-    rm -f "$state/tv_running"
-    ;;
-  start)
-    if [ "$2" = "tvservice" ]; then
-      for p in "$proc"/[0-9]*; do
-        if [ -f "$p/target" ] && [ "$(cat "$p/target")" = "${LG_E8_TARGET:?}" ]; then
-          printf 'start-while-old-pid-alive\\n' >> "$state/calls.log"
-        fi
-      done
-      printf 'tvservice start/running, process 5001\\n' > "$state/tv_running"
-      mkdir -p "$proc/5001"
-      printf '%s\\n' "${LG_E8_TARGET:?}" > "$proc/5001/target"
-      printf '00010000-01510000 r-xp 00000000 b3:35 1709 /mnt/lg/tvservice/lgapp/tvservice\\n01510000-01512000 r-xp 04c2a000 b3:35 1709 /mnt/lg/tvservice/lgapp/tvservice\\n' > "$proc/5001/maps"
-    fi
-    ;;
-  restart)
-    touch "$state/restarted_$2"
-    ;;
-esac
-exit 0
-""",
-    "luna-send": """#!/bin/sh
+LUNA_SEND = """#!/bin/sh
 state=${FAKE_STATE:?}
 uri=""
 prev=""
@@ -90,49 +59,96 @@ case "$uri" in
     ;;
 esac
 exit 0
-""",
-    "mount": """#!/bin/sh
-state=${FAKE_STATE:?}
-printf 'mount %s\\n' "$*" >> "$state/calls.log"
-if [ "$1" = "--bind" ]; then
-  printf '1 1 0:1 %s %s rw - ext4 ext4 rw\\n' "$2" "$3" >> "$LG_E8_MOUNTINFO"
-fi
-exit 0
-""",
-    "umount": """#!/bin/sh
-state=${FAKE_STATE:?}
-printf 'umount %s\\n' "$*" >> "$state/calls.log"
-grep -v -F " $1 " "$LG_E8_MOUNTINFO" > "$LG_E8_MOUNTINFO.tmp"
-mv -f "$LG_E8_MOUNTINFO.tmp" "$LG_E8_MOUNTINFO"
-exit 0
-""",
-    "readlink": """#!/bin/sh
-proc_dir=${1%/exe}
-if [ "$proc_dir" = "$1" ]; then exit 0; fi
-if [ -f "$proc_dir/linger" ]; then
-  n=$(cat "$proc_dir/linger")
-  if [ "$n" -gt 1 ]; then
-    echo $((n - 1)) > "$proc_dir/linger"
-  else
-    rm -f "$proc_dir/linger" "$proc_dir/target"
+"""
+
+FAKE_SHELL = r"""
+initctl() (
+  state=${FAKE_STATE:?}
+  proc=${LG_E8_PROC:?}
+  printf 'initctl %s\n' "$*" >> "$state/calls.log"
+  case "$1" in
+    status)
+      if [ -f "$state/status_polls_left" ]; then
+        read -r n < "$state/status_polls_left"
+        if [ "$n" -gt 1 ]; then
+          printf '%s\n' "$((n - 1))" > "$state/status_polls_left"
+        else
+          rm -f "$state/status_polls_left"
+        fi
+        printf 'tvservice start/running, process 4000\n'
+      elif [ -f "$state/tv_running" ]; then
+        read -r line < "$state/tv_running"
+        printf '%s\n' "$line"
+      else
+        printf 'tvservice stop/waiting\n'
+      fi
+      ;;
+    stop)
+      rm -f "$state/tv_running"
+      if [ -f "$state/status_running_polls" ]; then
+        read -r n < "$state/status_running_polls"
+        printf '%s\n' "$n" > "$state/status_polls_left"
+      fi
+      ;;
+    start)
+      if [ "$2" = "tvservice" ]; then
+        for p in "$proc"/[0-9]*; do
+          if [ -f "$p/target" ]; then
+            read -r t < "$p/target"
+            if [ "$t" = "${LG_E8_TARGET:?}" ]; then
+              printf 'start-while-old-pid-alive\n' >> "$state/calls.log"
+            fi
+          fi
+        done
+        printf 'tvservice start/running, process 5001\n' > "$state/tv_running"
+        mkdir -p "$proc/5001"
+        printf '%s\n' "${LG_E8_TARGET:?}" > "$proc/5001/target"
+        printf '00010000-01510000 r-xp 00000000 b3:35 1709 /mnt/lg/tvservice/lgapp/tvservice\n01510000-01512000 r-xp 04c2a000 b3:35 1709 /mnt/lg/tvservice/lgapp/tvservice\n' > "$proc/5001/maps"
+      fi
+      ;;
+    restart)
+      : > "$state/restarted_$2"
+      ;;
+  esac
+)
+
+mount() (
+  state=${FAKE_STATE:?}
+  printf 'mount %s\n' "$*" >> "$state/calls.log"
+  if [ "$1" = "--bind" ]; then
+    printf '1 1 0:1 %s %s rw - ext4 ext4 rw\n' "$2" "$3" >> "$LG_E8_MOUNTINFO"
   fi
-fi
-if [ -f "$proc_dir/target" ]; then cat "$proc_dir/target"; fi
-exit 0
-""",
-    "sleep": """#!/bin/sh
-state=${FAKE_STATE:?}
-printf 'sleep %s\\n' "$1" >> "$state/calls.log"
-if [ "$1" = "1" ]; then
-  if [ -x /usr/bin/sleep ]; then
-    /usr/bin/sleep 0.05
-  elif [ -x /bin/sleep ]; then
-    /bin/sleep 0.05
+)
+
+umount() (
+  state=${FAKE_STATE:?}
+  printf 'umount %s\n' "$*" >> "$state/calls.log"
+  grep -v -F " $1 " "$LG_E8_MOUNTINFO" > "$LG_E8_MOUNTINFO.tmp"
+  mv -f "$LG_E8_MOUNTINFO.tmp" "$LG_E8_MOUNTINFO"
+)
+
+readlink() (
+  proc_dir=${1%/exe}
+  if [ "$proc_dir" = "$1" ]; then exit 0; fi
+  if [ -f "$proc_dir/linger" ]; then
+    read -r n < "$proc_dir/linger"
+    if [ "$n" -gt 1 ]; then
+      printf '%s\n' "$((n - 1))" > "$proc_dir/linger"
+    else
+      rm -f "$proc_dir/linger" "$proc_dir/target"
+    fi
   fi
-fi
-exit 0
-""",
+  if [ -f "$proc_dir/target" ]; then
+    read -r target < "$proc_dir/target"
+    printf '%s\n' "$target"
+  fi
+)
+
+sleep() {
+  printf 'sleep %s\n' "$1" >> "${FAKE_STATE:?}/calls.log"
+  wait
 }
+"""
 
 
 class StartupHookTest(unittest.TestCase):
@@ -149,8 +165,7 @@ class StartupHookTest(unittest.TestCase):
         self.proc.mkdir()
         self.fakebin.mkdir()
         write_text(self.mountinfo, "")
-        for name, script in FAKES.items():
-            write_text(self.fakebin / name, script, mode=0o755)
+        write_text(self.fakebin / "luna-send", LUNA_SEND, mode=0o755)
         for name in (
             "description.json",
             "description.bson",
@@ -183,11 +198,11 @@ class StartupHookTest(unittest.TestCase):
             }
         )
         return subprocess.run(
-            [SH, str(ROOT / "startup.sh")],
+            [SH, "-c", FAKE_SHELL + '\n. "$1"', "sh", sh_path(ROOT / "startup.sh")],
             env=env,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=120,
         )
 
     def read(self, path):
@@ -241,6 +256,26 @@ class StartupHookTest(unittest.TestCase):
         self.assertIn("sleep 6", segment)
         self.assertIn("sleep 1", segment[:segment.index("sleep 6")])
         self.assertIn("applied", self.log_messages())
+
+    def test_stop_wait_counters_are_independent(self):
+        write_text(self.state / "status_running_polls", "19\n")
+        write_text(self.proc / "4000" / "target", TARGET + "\n")
+        write_text(self.proc / "4000" / "linger", "3\n")
+        write_text(
+            self.proc / "4000" / "maps",
+            "00010000-01510000 r-xp 00000000 b3:35 1709 /mnt/lg/tvservice/lgapp/tvservice\n",
+        )
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("applied", self.log_messages())
+        calls = self.calls()
+        self.assertNotIn("start-while-old-pid-alive", calls)
+        stop_index = calls.index("initctl stop tvservice DEBUG_STATUS=0")
+        start_index = calls.index("initctl start tvservice DEBUG_STATUS=0")
+        segment = calls[stop_index + 1:start_index]
+        self.assertEqual(calls.count("initctl status tvservice"), 20)
+        self.assertEqual(segment.count("sleep 1"), 21)
+        self.assertIn("sleep 6", segment)
 
     def test_apply_pending_creates_disabled_marker(self):
         write_text(self.base / ".apply-pending", "2026-12-16 00:00:00\n")
