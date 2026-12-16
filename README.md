@@ -1,0 +1,145 @@
+# LG E8 HGIG
+
+Adds the LG E9 HGIG option for HDR Dynamic Tone Mapping to rooted LG E8 (2018) TVs.
+
+Tested on an OLED55E8PUA running firmware 05.50.70, OTA build `HE_DTV_W18O_AFABATAA`, webOS 4.0. It has also been verified across a TV reboot with the boot hook enabled.
+
+> Never write to system partitions such as kernel, rootfs, or tvservice. This project does not write system partitions. It binds files from `/home/root/lg-e8-hgig` at runtime and stores one hook under `/var/lib/webosbrew/init.d`. See https://rootmy.tv/warning.
+
+## What it adds
+
+- A third `HGIG` value for `hdrDynamicToneMapping`, alongside `on` and `off`, in Picture settings for HDMI 1 to 4 when the HDR Game picture mode is active. PC inputs and 3D variants use the same rule as LG's E9 settings files.
+- The LG E9 HGIG tone-map tables for HDR and HLG, applied by the E8 picture engine when HGIG is selected.
+- No change to On or Off. On keeps dynamic tone mapping active. Off keeps the normal static tone map.
+
+## Requirements
+
+- Rooted LG E8 TV with SSH access as root.
+- The webOS Brew startup hook runner: `/var/lib/webosbrew/startup.sh` and `/var/lib/webosbrew/init.d` must exist. Homebrew Channel and Glasshouse install these.
+- Python 3 on the computer running the installer, with `ssh` and `scp` on `PATH`.
+- Stock firmware files matching these SHA-256 values:
+
+```text
+tvservice             c49db33db82f73ffdbd1dfe757d50c948505c524d02f9198a4f2997025a38764
+description.json      e0eaccf4f7e77dc945d7f6b758c88dd4270651a8bbae2f027dd63b2fc4cbd87c
+description.bson      a74ff53d15f8147890b2f9880cf4819da1863b909eccf3728f56b4e6f62ce50c
+override.json         9f95fc444a2f29fc7872ae47b89987f20d7029bd0ee1665e466a97691975aea6
+override.bson         5a7c49840f4fcaeed7e55001dad4b023c16290b55cc685a1db641e977dd9543a
+settings main.js      e4e7b4f1989b2f5f473fdaa1179f5d4ae738cf8ecc7d439f79b646e7b28af839
+settings appinfo.json 3074a6d250110f2ecdc1e0cd16a635bdad591d3c2f99f15ea53bdf175278d32a
+```
+
+The installer stops before changing the TV if any file has a different hash. This keeps other firmware versions from receiving a binary patch built for different offsets.
+
+## Install
+
+```sh
+git clone https://github.com/eduffd/lg-e8-hgig
+cd lg-e8-hgig
+python3 e8_hgig.py install root@192.168.0.103
+```
+
+The installer reads the stock files from the TV, verifies them, builds the patched files, uploads them to `/home/root/lg-e8-hgig`, installs the boot hook `/var/lib/webosbrew/init.d/60-lg-e8-hgig`, and applies the patch now. Use `--no-apply` to skip the immediate apply. Use `--reboot` to reboot after installation.
+
+The installer refuses to run over an active install. Run `uninstall`, reboot the TV, then install again.
+
+Open the Picture menu while HDMI 1 to 4 is showing an HDR Game picture. Dynamic Tone Mapping now has On, Off, and HGIG. Select HGIG.
+
+## Verify
+
+```sh
+python3 e8_hgig.py verify root@192.168.0.103
+```
+
+A healthy install reports:
+
+```text
+hook: ok
+tvservice: pid=<pid> cave=yes
+mounts: 7/7 active and matching
+```
+
+The `mounts` count covers tvservice, both settings descriptors in JSON and BSON, the settings `main.js`, and the settings `appinfo.json`.
+
+Checked on the test TV after a reboot with the boot hook active:
+
+- The boot hook applied the patch and restored HDMI1 HDR Game mode without manual commands.
+- `getSystemSettingDesc` returned `on`, `off`, and `HGIG`, all visible, for HDMI1 `hdrGame` 2D HDR.
+- The setting stayed `HGIG` across the reboot.
+- The tvservice process mapped the new executable segment at `0x01510000`.
+- The live tone-map LUT matched the first column of the E9 `guToneMapTblForHGIG` table.
+- On, Off, and HGIG transitions produced the expected LUTs.
+- An existing in-memory dynamic tone-map injector (`tm-inject`) still armed its custom table; with HGIG selected, the TV kept the E9 HGIG LUT and cleared the dynamic start flag. With On selected, the injector's curve applied.
+
+Not verified:
+
+- No optical measurement or colorimeter reading was taken.
+- HLG is implemented with the E9 HLG HGIG table but no live HLG source was tested.
+- The menu text was not photographed. The settings app metadata has its V8 snapshot disabled, a launched settings renderer started without an app snapshot, and the patched `main.js` is mounted in place; the label was not viewed on screen.
+
+## How it works
+
+### tvservice
+
+`hgig_patch.py` builds the patched `tvservice` from the stock binary:
+
+- A new read-execute PT_LOAD segment is placed at virtual address `0x01510000`. It holds E9 HGIG tables, hook code, and a copy of the picture value-to-enum table with the `hdrDynamicToneMapping/HGIG -> 2` entry appended.
+- A hook on `PQL_ENG_HDR_ApplyToneMapLut` computes the 33-entry LUT from the E9 table when the tone-mapping UI mode byte is 2. All other modes run the original function.
+- `DIL_VPQ_ENG_HDR_IsEnableDynamicTM` is changed so only mode 1 enables dynamic tone mapping. Mode 2 selects HGIG with dynamic tone mapping disabled.
+- A guard on the `PQL_ENG_HDR_Task` call to `PQL_ENG_HDR_SetDynamicToneMap.part.0` checks for mode 2. If another process arms dynamic tone mapping while HGIG is selected, the guard clears the start flag and refreshes the HGIG LUT. In other modes the original dynamic path runs, so in-memory tone-map injectors remain usable outside HGIG.
+- `binarycache_picture_registerInitalTable` is redirected to register the extended enum table. The existing motionEyeCare, pictureMode, and other entries stay intact.
+
+The E9 tables in `assets/hgig_hdr.bin` and `assets/hgig_hlg.bin` come from `guToneMapTblForHGIG` and `guToneMapTblForHLGHGIG` in LG's E9 firmware 05.50.00, subindex 0. Only those 2,856 bytes of tone-map data are included here. No LG firmware or tvservice binary is redistributed.
+
+### Settings files
+
+- `description.json` and `description.bson`: append `HGIG` to `hdrDynamicToneMapping` with `visible: false`.
+- `override.json` and `override.bson`: for the 16 HDMI HDR Game entries (`hdmi1` to `hdmi4`, with and without `_pc`, 2D and 3D), set `ui.visible` true and replace the value list with On, Off, and HGIG, all visible.
+- `main.js`: add `HGIG` to the settings app's `onoff` label map.
+- `appinfo.json`: remove `v8SnapshotFile` and disable prerendering so the settings app loads the patched `main.js` instead of its prebuilt V8 snapshot.
+
+### Boot hook
+
+`/var/lib/webosbrew/init.d/60-lg-e8-hgig` runs `/home/root/lg-e8-hgig/startup.sh`. The name sorts after `50-tvweb` and before `edid-hfvsdb` and `tm-inject`.
+
+The startup script:
+
+1. Verifies the patched tvservice hash and required files.
+2. Writes `.apply-pending`.
+3. Bind-mounts the settings files and tvservice binary.
+4. Stops and starts tvservice with `DEBUG_STATUS=0`.
+5. Restarts SettingsService and SAM, so the settings descriptors and app metadata reload.
+6. Restores the foreground app and picture dimension if an HDMI input was active.
+7. Removes `.apply-pending` and logs to `/home/root/lg-e8-hgig/startup.log`.
+
+If the TV reboots before step 7, the next boot sees `.apply-pending` and creates `.disabled` instead of applying the patch again. Delete `.disabled` to re-enable the hook:
+
+```sh
+ssh root@192.168.0.103 'rm -f /home/root/lg-e8-hgig/.disabled'
+```
+
+The boot hook runs during the webOS Brew startup hooks and takes about 20 seconds. It restarts tvservice, SettingsService, and SAM, which can briefly interrupt an active HDMI picture during the restart. The foreground input is restored afterwards.
+
+## Uninstall
+
+```sh
+python3 e8_hgig.py uninstall root@192.168.0.103
+```
+
+This removes the boot hook and the installed files under `/home/root/lg-e8-hgig`. Reboot the TV to return to the stock tvservice and settings files. Active bind mounts clear on reboot. Add `--reboot` to reboot immediately.
+
+Manual fallback:
+
+```sh
+ssh root@192.168.0.103 'rm -f /var/lib/webosbrew/init.d/60-lg-e8-hgig; rm -rf /home/root/lg-e8-hgig'
+```
+
+Then reboot the TV. No system partition is modified by install or uninstall.
+
+## Limitations
+
+- Supported only for E8 firmware 05.50.70 with the stock file hashes above. Other models or firmware versions may share the same binary; the installer proceeds only when every hash matches. A firmware update can replace the stock files, so re-run the installer and check the hashes after updating.
+- The boot hook requires the webOS Brew startup runner. If it is not present, the installer stops and writes nothing.
+- If the boot hook fails to start patched tvservice, the guard disables itself on the next boot and leaves the stock tvservice running. Inspect `/home/root/lg-e8-hgig/startup.log`.
+- The settings app's `appinfo.json` is patched for this session by bind mount and loaded after SAM restarts. The TV's system files remain untouched.
+- LG's firmware and tone-map data belong to LG. This project is not affiliated with or endorsed by LG.
