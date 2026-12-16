@@ -76,12 +76,6 @@ foreground_app() {
         head -n 1
 }
 
-settings_input() {
-    luna_call luna://com.webos.settingsservice/getSystemSettings '{"category":"picture","keys":["pictureMode"]}' 3 |
-        sed -n 's/.*"input"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' |
-        head -n 1
-}
-
 file_hash() {
     sha256sum "$1" 2>/dev/null | awk '{print $1}'
 }
@@ -188,18 +182,6 @@ restore_foreground() {
         luna_call luna://com.webos.applicationManager/launch "{\"id\":\"$original\"}" 3 >/dev/null
         sleep 3
     fi
-    case "$original" in
-        com.webos.app.hdmi*)
-            want=${original#com.webos.app.}
-            input=$(settings_input)
-            if [ -n "$input" ] && [ "$input" != "$want" ]; then
-                luna_call luna://com.webos.applicationManager/closeByAppId "{\"id\":\"$original\"}" 3 >/dev/null
-                sleep 1
-                luna_call luna://com.webos.applicationManager/launch "{\"id\":\"$original\"}" 3 >/dev/null
-                sleep 3
-            fi
-            ;;
-    esac
     return 0
 }
 
