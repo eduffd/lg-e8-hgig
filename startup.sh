@@ -1,12 +1,14 @@
 #!/bin/sh
 
-PATH=/sbin:/usr/sbin:/bin:/usr/bin:$PATH
+PATH="${LG_E8_PATH_PREFIX:+$LG_E8_PATH_PREFIX:}/sbin:/usr/sbin:/bin:/usr/bin:$PATH"
 
-BASE=/home/root/lg-e8-hgig
+BASE=${LG_E8_BASE:-/home/root/lg-e8-hgig}
 UI=$BASE/ui
 BIN=$BASE/tvservice_patched
-TARGET=/mnt/lg/tvservice/lgapp/tvservice
-SETTINGS_APP=/usr/palm/applications/com.palm.app.settings
+TARGET=${LG_E8_TARGET:-/mnt/lg/tvservice/lgapp/tvservice}
+SETTINGS_APP=${LG_E8_SETTINGS_APP:-/usr/palm/applications/com.palm.app.settings}
+PROC=${LG_E8_PROC:-/proc}
+MOUNTINFO=${LG_E8_MOUNTINFO:-/proc/self/mountinfo}
 LOG=$BASE/startup.log
 PENDING=$BASE/.apply-pending
 DISABLED=$BASE/.disabled
@@ -81,7 +83,7 @@ file_hash() {
 }
 
 is_bound() {
-    grep -F " $1 $2 " /proc/self/mountinfo >/dev/null 2>&1
+    grep -F " $1 $2 " "$MOUNTINFO" >/dev/null 2>&1
 }
 
 bind_file() {
@@ -124,9 +126,9 @@ pair_ok() {
 }
 
 find_tvpid() {
-    for p in /proc/[0-9]*; do
+    for p in "$PROC"/[0-9]*; do
         if [ "$(readlink "$p/exe" 2>/dev/null)" = "$TARGET" ]; then
-            echo "${p#/proc/}"
+            echo "${p##*/}"
             return 0
         fi
     done
@@ -135,7 +137,7 @@ find_tvpid() {
 
 is_patched_running() {
     pid=$(find_tvpid) || return 1
-    grep -q '^01510000-' "/proc/$pid/maps" 2>/dev/null
+    grep -q '^01510000-' "$PROC/$pid/maps" 2>/dev/null
 }
 
 active_complete() {
@@ -159,6 +161,7 @@ restart_tvservice() {
         sleep 1
         n=$((n + 1))
     done
+    n=0
     while find_tvpid >/dev/null 2>&1; do
         [ "$n" -ge 20 ] && return 1
         sleep 1
