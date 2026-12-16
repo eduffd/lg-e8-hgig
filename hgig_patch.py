@@ -5,17 +5,11 @@ import re
 import struct
 from pathlib import Path
 
-TVSERVICE_STOCK_SHA256 = "c49db33db82f73ffdbd1dfe757d50c948505c524d02f9198a4f2997025a38764"
-TVSERVICE_PATCHED_SHA256 = "7f01928394fd4d9bb6951727500927d6ac9b9eb0caacf5a7ab90dd8983f3a892"
+import tv_model as tm
 
-STOCK_SETTINGS_SHA256 = {
-    "description.json": "e0eaccf4f7e77dc945d7f6b758c88dd4270651a8bbae2f027dd63b2fc4cbd87c",
-    "description.bson": "a74ff53d15f8147890b2f9880cf4819da1863b909eccf3728f56b4e6f62ce50c",
-    "override.json": "9f95fc444a2f29fc7872ae47b89987f20d7029bd0ee1665e466a97691975aea6",
-    "override.bson": "5a7c49840f4fcaeed7e55001dad4b023c16290b55cc685a1db641e977dd9543a",
-    "main.js": "e4e7b4f1989b2f5f473fdaa1179f5d4ae738cf8ecc7d439f79b646e7b28af839",
-    "appinfo.json": "3074a6d250110f2ecdc1e0cd16a635bdad591d3c2f99f15ea53bdf175278d32a",
-}
+TVSERVICE_STOCK_SHA256 = tm.TVSERVICE_STOCK_SHA256
+TVSERVICE_PATCHED_SHA256 = "7f01928394fd4d9bb6951727500927d6ac9b9eb0caacf5a7ab90dd8983f3a892"
+STOCK_SETTINGS_SHA256 = tm.STOCK_SETTINGS_SHA256
 
 HGIG_HDR_SHA256 = "e2cbd0fe2644e0a2b2723cf5c9ec40bc9d2cd582f8d5550cfecda6cd361dc04d"
 HGIG_HLG_SHA256 = "88c91efff96fd10756393ab343b8892904975dd791818a714e39fb0c66c00cf0"
@@ -316,20 +310,23 @@ def _patch_bson(raw, patcher):
     return bson_encode(document)
 
 
+PATCHERS = {
+    "description.json": lambda raw: _patch_json(raw, patch_description),
+    "description.bson": lambda raw: _patch_bson(raw, patch_description),
+    "override.json": lambda raw: _patch_json(raw, patch_override),
+    "override.bson": lambda raw: _patch_bson(raw, patch_override),
+    "main.js": patch_main_js,
+    "appinfo.json": patch_appinfo,
+}
+
+
 def patch_settings(stock_files):
-    for name in ("description.json", "description.bson", "override.json", "override.bson", "main.js", "appinfo.json"):
+    for name in tm.UI_ARTIFACT_NAMES:
         raw = stock_files[name]
-        if hashlib.sha256(raw).hexdigest() != STOCK_SETTINGS_SHA256[name]:
+        if hashlib.sha256(raw).hexdigest() != tm.STOCK_SETTINGS_SHA256[name]:
             raise ValueError("unsupported stock file: %s" % name)
 
-    result = {
-        "description.json": _patch_json(stock_files["description.json"], patch_description),
-        "description.bson": _patch_bson(stock_files["description.bson"], patch_description),
-        "override.json": _patch_json(stock_files["override.json"], patch_override),
-        "override.bson": _patch_bson(stock_files["override.bson"], patch_override),
-        "main.js": patch_main_js(stock_files["main.js"]),
-        "appinfo.json": patch_appinfo(stock_files["appinfo.json"]),
-    }
+    result = {name: PATCHERS[name](stock_files[name]) for name in tm.UI_ARTIFACT_NAMES}
 
     desc_json = json.loads(result["description.json"].decode("utf-8"))
     over_json = json.loads(result["override.json"].decode("utf-8"))

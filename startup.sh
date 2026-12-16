@@ -3,15 +3,15 @@
 PATH="${LG_E8_PATH_PREFIX:+$LG_E8_PATH_PREFIX:}/sbin:/usr/sbin:/bin:/usr/bin:$PATH"
 
 BASE=${LG_E8_BASE:-/home/root/lg-e8-hgig}
-UI=$BASE/ui
-BIN=$BASE/tvservice_patched
-TARGET=${LG_E8_TARGET:-/mnt/lg/tvservice/lgapp/tvservice}
-SETTINGS_APP=${LG_E8_SETTINGS_APP:-/usr/palm/applications/com.palm.app.settings}
 PROC=${LG_E8_PROC:-/proc}
 MOUNTINFO=${LG_E8_MOUNTINFO:-/proc/self/mountinfo}
+MANIFEST=$BASE/mounts.manifest
 LOG=$BASE/startup.log
 PENDING=$BASE/.apply-pending
 DISABLED=$BASE/.disabled
+CR=$(printf '\r')
+BIN=
+TARGET=
 
 log() {
     printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"
@@ -101,23 +101,53 @@ unbind_file() {
     return 0
 }
 
+load_manifest() {
+    BIN=
+    TARGET=
+    tvservice=0
+    while IFS='|' read -r kind rel dst extra; do
+        case "$kind$rel$dst$extra" in
+            *"$CR"*) return 1 ;;
+        esac
+        [ -z "$extra" ] || return 1
+        [ -n "$rel" ] || return 1
+        [ "${rel#/}" = "$rel" ] || return 1
+        [ -n "$dst" ] || return 1
+        [ "${dst#/}" = "$dst" ] && return 1
+        case "$kind" in
+            tvservice)
+                [ "$tvservice" -eq 0 ] || return 1
+                tvservice=1
+                BIN=$BASE/$rel
+                TARGET=$dst
+                ;;
+            ui) ;;
+            *) return 1 ;;
+        esac
+    done < "$MANIFEST"
+    [ "$tvservice" -eq 1 ]
+}
+
 bind_ui() {
-    bind_file "$UI/description.json" /etc/palm/description.json || return 1
-    bind_file "$UI/description.bson" /etc/palm/description.bson || return 1
-    bind_file "$UI/override.json" /etc/palm/override.json || return 1
-    bind_file "$UI/override.bson" /etc/palm/override.bson || return 1
-    bind_file "$UI/main.js" "$SETTINGS_APP/main.js" || return 1
-    bind_file "$UI/appinfo.json" "$SETTINGS_APP/appinfo.json" || return 1
+    while IFS='|' read -r kind rel dst; do
+        [ "$kind" = "ui" ] || continue
+        bind_file "$BASE/$rel" "$dst" || return 1
+    done < "$MANIFEST"
     return 0
 }
 
 unbind_ui() {
-    unbind_file "$UI/appinfo.json" "$SETTINGS_APP/appinfo.json"
-    unbind_file "$UI/main.js" "$SETTINGS_APP/main.js"
-    unbind_file "$UI/override.bson" /etc/palm/override.bson
-    unbind_file "$UI/override.json" /etc/palm/override.json
-    unbind_file "$UI/description.bson" /etc/palm/description.bson
-    unbind_file "$UI/description.json" /etc/palm/description.json
+    while IFS='|' read -r kind rel dst; do
+        [ "$kind" = "ui" ] || continue
+        unbind_file "$BASE/$rel" "$dst"
+    done
+}
+
+pair_ok_all() {
+    while IFS='|' read -r kind rel dst; do
+        pair_ok "$BASE/$rel" "$dst" || return 1
+    done < "$MANIFEST"
+    return 0
 }
 
 pair_ok() {
@@ -141,14 +171,10 @@ is_patched_running() {
 }
 
 active_complete() {
+    [ -f "$MANIFEST" ] || return 1
+    load_manifest || return 1
     [ -f "$BIN" ] || return 1
-    pair_ok "$BIN" "$TARGET" || return 1
-    pair_ok "$UI/description.json" /etc/palm/description.json || return 1
-    pair_ok "$UI/description.bson" /etc/palm/description.bson || return 1
-    pair_ok "$UI/override.json" /etc/palm/override.json || return 1
-    pair_ok "$UI/override.bson" /etc/palm/override.bson || return 1
-    pair_ok "$UI/main.js" "$SETTINGS_APP/main.js" || return 1
-    pair_ok "$UI/appinfo.json" "$SETTINGS_APP/appinfo.json" || return 1
+    pair_ok_all || return 1
     is_patched_running
 }
 
@@ -216,15 +242,25 @@ if [ -f "$PENDING" ]; then
     finish_disabled "previous boot did not finish"
 fi
 
-for file in "$BIN" "$BASE/tvservice.sha256" "$BASE/startup.sh" \
-    "$UI/description.json" "$UI/description.bson" \
-    "$UI/override.json" "$UI/override.bson" \
-    "$UI/main.js" "$UI/appinfo.json"; do
+[ -f "$MANIFEST" ] || { log "missing $MANIFEST"; exit 0; }
+if ! load_manifest; then
+    log "invalid manifest $MANIFEST"
+    exit 0
+fi
+
+for file in "$BIN" "$BASE/tvservice.sha256" "$BASE/startup.sh"; do
     if [ ! -f "$file" ]; then
         log "missing $file"
         exit 0
     fi
 done
+while IFS='|' read -r kind rel dst; do
+    [ "$kind" = "ui" ] || continue
+    if [ ! -f "$BASE/$rel" ]; then
+        log "missing $BASE/$rel"
+        exit 0
+    fi
+done < "$MANIFEST"
 
 [ -x "$BIN" ] || chmod 755 "$BIN" 2>/dev/null
 [ -x "$BIN" ] || { log "tvservice is not executable"; exit 0; }

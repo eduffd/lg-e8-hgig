@@ -9,28 +9,16 @@ import tempfile
 from pathlib import Path
 
 import hgig_patch as hp
+import tv_model as tm
 
-BASE = "/home/root/lg-e8-hgig"
-HOOK = "/var/lib/webosbrew/init.d/60-lg-e8-hgig"
-TVSERVICE_REMOTE = "/mnt/lg/tvservice/lgapp/tvservice"
-SETTINGS_APP = "/usr/palm/applications/com.palm.app.settings"
-STOCK_FILES = {
-    "description.json": "/etc/palm/description.json",
-    "description.bson": "/etc/palm/description.bson",
-    "override.json": "/etc/palm/override.json",
-    "override.bson": "/etc/palm/override.bson",
-    "main.js": SETTINGS_APP + "/main.js",
-    "appinfo.json": SETTINGS_APP + "/appinfo.json",
-}
-MOUNT_PAIRS = [
-    ("tvservice", BASE + "/tvservice_patched", TVSERVICE_REMOTE),
-    ("description.json", BASE + "/ui/description.json", "/etc/palm/description.json"),
-    ("description.bson", BASE + "/ui/description.bson", "/etc/palm/description.bson"),
-    ("override.json", BASE + "/ui/override.json", "/etc/palm/override.json"),
-    ("override.bson", BASE + "/ui/override.bson", "/etc/palm/override.bson"),
-    ("main.js", BASE + "/ui/main.js", SETTINGS_APP + "/main.js"),
-    ("appinfo.json", BASE + "/ui/appinfo.json", SETTINGS_APP + "/appinfo.json"),
-]
+BASE = tm.BASE
+HOOK = tm.HOOK
+
+
+def artifact_label(artifact):
+    if artifact.kind == "tvservice":
+        return artifact.kind
+    return artifact.source.rsplit("/", 1)[-1]
 
 
 class RemoteError(RuntimeError):
@@ -98,20 +86,23 @@ def ensure_root(remote):
 
 
 def ensure_webosbrew(remote):
+    init_dir = tm.WEBOSBREW_DIR + "/init.d"
+    startup = tm.WEBOSBREW_DIR + "/startup.sh"
     output = remote.run_text(
-        "test -d /var/lib/webosbrew/init.d && echo initd=yes || echo initd=no\n"
-        "test -f /var/lib/webosbrew/startup.sh && echo startup=yes || echo startup=no\n"
+        "test -d %s && echo initd=yes || echo initd=no\n"
+        "test -f %s && echo startup=yes || echo startup=no\n"
+        % (shlex.quote(init_dir), shlex.quote(startup))
     )
     lines = set(line.strip() for line in output.splitlines() if line.strip())
     if "initd=yes" not in lines or "startup=yes" not in lines:
-        fail("/var/lib/webosbrew/init.d startup hooks were not found on the TV")
+        fail("%s startup hooks were not found on the TV" % init_dir)
 
 
 def install_state(remote):
     output = remote.run_text(
-        "grep -F ' /home/root/lg-e8-hgig/' /proc/self/mountinfo >/dev/null 2>&1 && echo mounted || true\n"
+        "grep -F %s /proc/self/mountinfo >/dev/null 2>&1 && echo mounted || true\n"
         "test -e %s && echo hooked || true\n"
-        "exit 0\n" % shlex.quote(HOOK)
+        "exit 0\n" % (shlex.quote(BASE + "/"), shlex.quote(HOOK))
     )
     return set(line.strip() for line in output.splitlines() if line.strip())
 
@@ -130,26 +121,32 @@ def check_stock_file(path, raw, expected):
             "unsupported TV file %s\n"
             "  expected sha256: %s\n"
             "  observed sha256: %s\n"
-            "This installer supports E8 firmware 05.50.70 (HE_DTV_W18O_AFABATAA) with the stock files listed in README.md."
-            % (path, expected, actual)
+            "This installer supports E8 firmware %s (HE_DTV_W18O_AFABATAA) with the stock files listed in README.md."
+            % (path, expected, actual, tm.FIRMWARE)
         )
 
 
 def build_install_files(patched_tv, patched_ui):
     staging = Path(tempfile.mkdtemp(prefix="e8-hgig-"))
     try:
-        ui_dir = staging / "ui"
-        ui_dir.mkdir()
-        for name, data in patched_ui.items():
-            (ui_dir / name).write_bytes(data)
-        (staging / "tvservice_patched").write_bytes(patched_tv)
-        (staging / "tvservice.sha256").write_text(
-            hashlib.sha256(patched_tv).hexdigest() + "\n", encoding="ascii"
+        for artifact in tm.ARTIFACTS:
+            target = staging / artifact.source
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if artifact.kind == "tvservice":
+                target.write_bytes(patched_tv)
+            else:
+                name = artifact.source.rsplit("/", 1)[-1]
+                target.write_bytes(patched_ui[name])
+        (staging / tm.TVSERVICE_SHA256_FILE).write_bytes(
+            hashlib.sha256(patched_tv).hexdigest().encode("ascii") + b"\n"
         )
-        startup = Path(__file__).resolve().with_name("startup.sh").read_bytes().replace(b"\r\n", b"\n")
-        (staging / "startup.sh").write_bytes(startup)
-        (staging / "60-lg-e8-hgig").write_bytes(
-            b"#!/bin/sh\nexec /bin/sh /home/root/lg-e8-hgig/startup.sh\n"
+        (staging / tm.MANIFEST_NAME).write_bytes(tm.render_manifest().encode("ascii"))
+        startup = (
+            Path(__file__).resolve().with_name(tm.STARTUP_SCRIPT).read_bytes().replace(b"\r\n", b"\n")
+        )
+        (staging / tm.STARTUP_SCRIPT).write_bytes(startup)
+        (staging / tm.HOOK_NAME).write_bytes(
+            ("#!/bin/sh\nexec /bin/sh %s/%s\n" % (BASE, tm.STARTUP_SCRIPT)).encode("ascii")
         )
         return staging
     except Exception:
@@ -159,13 +156,21 @@ def build_install_files(patched_tv, patched_ui):
 
 def verify_state(remote):
     checks = []
-    for name, src, dst in MOUNT_PAIRS:
-        checks.append("check_pair %s %s %s" % (shlex.quote(name), shlex.quote(src), shlex.quote(dst)))
+    for artifact in tm.ARTIFACTS:
+        src = BASE + "/" + artifact.source
+        checks.append(
+            "check_pair %s %s %s"
+            % (
+                shlex.quote(artifact_label(artifact)),
+                shlex.quote(src),
+                shlex.quote(artifact.destination),
+            )
+        )
     script = "\n".join(
         [
             "BASE=%s" % shlex.quote(BASE),
             "HOOK=%s" % shlex.quote(HOOK),
-            "TARGET=%s" % shlex.quote(TVSERVICE_REMOTE),
+            "TARGET=%s" % shlex.quote(tm.TVSERVICE_ARTIFACT.destination),
             "check_pair() {",
             "  name=$1; src=$2; dst=$3",
             "  if grep -F \" $src $dst \" /proc/self/mountinfo >/dev/null 2>&1; then bound=yes; else bound=no; fi",
@@ -175,6 +180,10 @@ def verify_state(remote):
             "  echo \"$name bound=$bound equal=$equal\"",
             "}",
             "if [ -x \"$HOOK\" ]; then echo 'hook yes'; else echo 'hook no'; fi",
+            "if [ -f \"$BASE/%s\" ]; then echo 'manifest yes'; else echo 'manifest no'; fi"
+            % tm.MANIFEST_NAME,
+            "if [ -f \"$BASE/.disabled\" ]; then echo 'disabled yes'; else echo 'disabled no'; fi",
+            "if [ -f \"$BASE/.apply-pending\" ]; then echo 'apply-pending yes'; else echo 'apply-pending no'; fi",
             "pid=",
             "for p in /proc/[0-9]*; do",
             "  if [ \"$(readlink \"$p/exe\" 2>/dev/null)\" = \"$TARGET\" ]; then pid=${p#/proc/}; break; fi",
@@ -201,6 +210,12 @@ def verify_state(remote):
             parsed["tvpid"] = line.split("=", 1)[1]
         elif line.startswith("hook "):
             parsed["hook"] = line.split(" ", 1)[1]
+        elif line.startswith("manifest "):
+            parsed["manifest"] = line.split(" ", 1)[1]
+        elif line.startswith("disabled "):
+            parsed["disabled"] = line.split(" ", 1)[1]
+        elif line.startswith("apply-pending "):
+            parsed["apply_pending"] = line.split(" ", 1)[1]
         elif line.startswith("cave "):
             parsed["cave"] = line.split(" ", 1)[1]
         elif " bound=" in line:
@@ -210,12 +225,17 @@ def verify_state(remote):
         parsed.get("hook") == "yes"
         and parsed.get("tvpid") not in (None, "none")
         and parsed.get("cave") == "yes"
-        and all(parsed.get(name) == ("yes", "yes") for name, _src, _dst in MOUNT_PAIRS)
+        and all(parsed.get(artifact_label(artifact)) == ("yes", "yes") for artifact in tm.ARTIFACTS)
     )
     print("hook: %s" % ("ok" if parsed.get("hook") == "yes" else "missing"))
     print("tvservice: pid=%s cave=%s" % (parsed.get("tvpid", "none"), parsed.get("cave", "no")))
-    mounted = sum(1 for name, _src, _dst in MOUNT_PAIRS if parsed.get(name) == ("yes", "yes"))
-    print("mounts: %d/%d active and matching" % (mounted, len(MOUNT_PAIRS)))
+    mounted = sum(
+        1 for artifact in tm.ARTIFACTS if parsed.get(artifact_label(artifact)) == ("yes", "yes")
+    )
+    print("mounts: %d/%d active and matching" % (mounted, len(tm.ARTIFACTS)))
+    print("manifest: %s" % ("ok" if parsed.get("manifest") == "yes" else "missing"))
+    print("disabled: %s" % parsed.get("disabled", "no"))
+    print("apply-pending: %s" % parsed.get("apply_pending", "no"))
     if log_lines:
         print("startup log:")
         for line in log_lines[-8:]:
@@ -234,13 +254,15 @@ def cmd_install(args):
     if state:
         fail("lg-e8-hgig is already installed or active; run uninstall, reboot the TV, then install again")
 
-    stock_tv = remote.read_bytes(TVSERVICE_REMOTE)
-    check_stock_file(TVSERVICE_REMOTE, stock_tv, hp.TVSERVICE_STOCK_SHA256)
+    tvservice = tm.TVSERVICE_ARTIFACT
+    stock_tv = remote.read_bytes(tvservice.destination)
+    check_stock_file(tvservice.destination, stock_tv, tvservice.stock_sha256)
 
     stock_ui = {}
-    for name, path in STOCK_FILES.items():
-        raw = remote.read_bytes(path)
-        check_stock_file(path, raw, hp.STOCK_SETTINGS_SHA256[name])
+    for artifact in tm.UI_ARTIFACTS:
+        name = artifact.source.rsplit("/", 1)[-1]
+        raw = remote.read_bytes(artifact.destination)
+        check_stock_file(artifact.destination, raw, artifact.stock_sha256)
         stock_ui[name] = raw
 
     try:
@@ -251,36 +273,49 @@ def cmd_install(args):
 
     staging = build_install_files(patched_tv, patched_ui)
     try:
-        remote.run_text("mkdir -p %s\n" % shlex.quote(BASE + "/.new/ui"))
+        remote.run_text("mkdir -p %s\n" % shlex.quote(BASE + "/.new/" + tm.UI_DIR))
         remote.scp(
             [
-                staging / "tvservice_patched",
-                staging / "tvservice.sha256",
-                staging / "startup.sh",
-                staging / "60-lg-e8-hgig",
+                staging / tm.TVSERVICE_ARTIFACT.source,
+                staging / tm.TVSERVICE_SHA256_FILE,
+                staging / tm.MANIFEST_NAME,
+                staging / tm.STARTUP_SCRIPT,
+                staging / tm.HOOK_NAME,
             ],
             BASE + "/.new",
         )
-        remote.scp([staging / "ui" / name for name in STOCK_FILES], BASE + "/.new/ui")
+        remote.scp(
+            [staging / artifact.source for artifact in tm.UI_ARTIFACTS],
+            BASE + "/.new/" + tm.UI_DIR,
+        )
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
+    artifact_moves = [
+        "mv -f \"$NEW/%s\" \"$BASE/%s\"" % (artifact.source, artifact.source)
+        for artifact in tm.ARTIFACTS
+    ]
+    chmod_data = " ".join(
+        ["\"$BASE/%s\"" % tm.TVSERVICE_SHA256_FILE, "\"$BASE/%s\"" % tm.MANIFEST_NAME]
+        + ["\"$BASE/%s\"" % artifact.source for artifact in tm.UI_ARTIFACTS]
+    )
     remote.run_text(
         "\n".join(
             [
                 "set -e",
                 "BASE=%s" % shlex.quote(BASE),
                 "NEW=\"$BASE/.new\"",
-                "mkdir -p \"$BASE/ui\" /var/lib/webosbrew/init.d",
-                "mv -f \"$NEW/tvservice_patched\" \"$BASE/tvservice_patched\"",
-                "mv -f \"$NEW/tvservice.sha256\" \"$BASE/tvservice.sha256\"",
-                "mv -f \"$NEW/startup.sh\" \"$BASE/startup.sh\"",
-                "for name in description.json description.bson override.json override.bson main.js appinfo.json; do",
-                "  mv -f \"$NEW/ui/$name\" \"$BASE/ui/$name\"",
-                "done",
-                "mv -f \"$NEW/60-lg-e8-hgig\" %s" % shlex.quote(HOOK),
-                "chmod 755 \"$BASE/tvservice_patched\" \"$BASE/startup.sh\" %s" % shlex.quote(HOOK),
-                "chmod 644 \"$BASE/tvservice.sha256\" \"$BASE/ui/description.json\" \"$BASE/ui/description.bson\" \"$BASE/ui/override.json\" \"$BASE/ui/override.bson\" \"$BASE/ui/main.js\" \"$BASE/ui/appinfo.json\"",
+                "mkdir -p \"$BASE/%s\" %s"
+                % (tm.UI_DIR, shlex.quote(tm.WEBOSBREW_DIR + "/init.d")),
+                "mv -f \"$NEW/%s\" \"$BASE/%s\""
+                % (tm.TVSERVICE_SHA256_FILE, tm.TVSERVICE_SHA256_FILE),
+                "mv -f \"$NEW/%s\" \"$BASE/%s\"" % (tm.MANIFEST_NAME, tm.MANIFEST_NAME),
+                "mv -f \"$NEW/%s\" \"$BASE/%s\"" % (tm.STARTUP_SCRIPT, tm.STARTUP_SCRIPT),
+                *artifact_moves,
+                "mv -f \"$NEW/%s\" %s" % (tm.HOOK_NAME, shlex.quote(HOOK)),
+                "chmod 755 \"$BASE/%s\" \"$BASE/%s\" %s"
+                % (tm.TVSERVICE_ARTIFACT.source, tm.STARTUP_SCRIPT, shlex.quote(HOOK)),
+                "chmod 644 %s" % chmod_data,
                 "rm -rf \"$NEW\"",
                 "rm -f \"$BASE/.disabled\" \"$BASE/.apply-pending\"",
                 "sync",
@@ -292,7 +327,10 @@ def cmd_install(args):
     print("Installed files under %s and boot hook %s." % (BASE, HOOK))
     if not args.no_apply:
         print("Applying now...")
-        remote.run_text("exec /bin/sh %s\n" % shlex.quote(BASE + "/startup.sh"), timeout=240)
+        remote.run_text(
+            "exec /bin/sh %s\n" % shlex.quote(BASE + "/" + tm.STARTUP_SCRIPT),
+            timeout=240,
+        )
         verify_state(remote)
     else:
         print("Auto-apply disabled for now; reboot the TV to let the boot hook apply the patch.")
@@ -305,17 +343,20 @@ def cmd_install(args):
 def cmd_uninstall(args):
     remote = Remote(args.tv)
     ensure_root(remote)
+    artifact_paths = " ".join("\"$BASE/%s\"" % artifact.source for artifact in tm.ARTIFACTS)
     script = "\n".join(
         [
             "BASE=%s" % shlex.quote(BASE),
-            "HOOK=%s" % shlex.quote(HOOK),
             "rm -f %s" % shlex.quote(HOOK),
-            "rm -f \"$BASE/tvservice_patched\" \"$BASE/tvservice.sha256\" \"$BASE/startup.sh\" \"$BASE/startup.log\" \"$BASE/.disabled\" \"$BASE/.apply-pending\"",
-            "for name in description.json description.bson override.json override.bson main.js appinfo.json; do",
-            "  rm -f \"$BASE/ui/$name\"",
-            "done",
+            "rm -f %s \"$BASE/%s\" \"$BASE/%s\" \"$BASE/%s\" \"$BASE/startup.log\" \"$BASE/.disabled\" \"$BASE/.apply-pending\""
+            % (
+                artifact_paths,
+                tm.TVSERVICE_SHA256_FILE,
+                tm.MANIFEST_NAME,
+                tm.STARTUP_SCRIPT,
+            ),
             "rm -rf \"$BASE/.new\"",
-            "rmdir \"$BASE/ui\" 2>/dev/null || true",
+            "rmdir \"$BASE/%s\" 2>/dev/null || true" % tm.UI_DIR,
             "rmdir \"$BASE\" 2>/dev/null || true",
             "sync",
             "",

@@ -3,12 +3,18 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-TARGET = "/mnt/lg/tvservice/lgapp/tvservice"
-SETTINGS_APP = "/usr/palm/applications/com.palm.app.settings"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import tv_model as tm
+
+TARGET = tm.TVSERVICE_ARTIFACT.destination
+SETTINGS_APP = tm.SETTINGS_APP
 
 SH = shutil.which("sh")
 if SH is None and os.name == "nt":
@@ -156,7 +162,6 @@ class StartupHookTest(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="lg-e8-hook-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.base = self.tmp / "base"
-        self.ui = self.base / "ui"
         self.state = self.tmp / "state"
         self.proc = self.tmp / "proc"
         self.mountinfo = self.tmp / "mountinfo"
@@ -166,20 +171,17 @@ class StartupHookTest(unittest.TestCase):
         self.fakebin.mkdir()
         write_text(self.mountinfo, "")
         write_text(self.fakebin / "luna-send", LUNA_SEND, mode=0o755)
-        for name in (
-            "description.json",
-            "description.bson",
-            "override.json",
-            "override.bson",
-            "main.js",
-            "appinfo.json",
-        ):
-            write_text(self.ui / name, name + "\n")
+        for artifact in tm.UI_ARTIFACTS:
+            write_text(
+                self.base / artifact.source,
+                artifact.source.rsplit("/", 1)[-1] + "\n",
+            )
         payload = b"#!/bin/sh\necho patched-tvservice\n"
-        write_text(self.base / "tvservice_patched", payload.decode(), mode=0o755)
-        shutil.copyfile(ROOT / "startup.sh", self.base / "startup.sh")
+        write_text(self.base / tm.TVSERVICE_ARTIFACT.source, payload.decode(), mode=0o755)
+        shutil.copyfile(ROOT / tm.STARTUP_SCRIPT, self.base / tm.STARTUP_SCRIPT)
         digest = hashlib.sha256(payload).hexdigest()
-        write_text(self.base / "tvservice.sha256", digest + "\n")
+        write_text(self.base / tm.TVSERVICE_SHA256_FILE, digest + "\n")
+        write_text(self.base / tm.MANIFEST_NAME, tm.render_manifest())
 
     def run_hook(self, original="com.webos.app.hdmi1", settings_input="hdmi2"):
         env = dict(os.environ)
@@ -285,6 +287,32 @@ class StartupHookTest(unittest.TestCase):
         self.assertFalse((self.base / ".apply-pending").exists())
         self.assertIn("disabled: previous boot did not finish", self.log_messages())
         self.assertEqual(self.calls(), [])
+
+    def test_missing_manifest_logs_and_exits_safely(self):
+        (self.base / tm.MANIFEST_NAME).unlink()
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(
+            any(
+                message.startswith("missing ") and message.endswith(tm.MANIFEST_NAME)
+                for message in self.log_messages()
+            )
+        )
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.base / ".disabled").exists())
+        self.assertFalse((self.base / ".apply-pending").exists())
+
+    def test_crlf_manifest_logs_invalid_and_exits_safely(self):
+        manifest = self.base / tm.MANIFEST_NAME
+        manifest.write_bytes(tm.render_manifest().replace("\n", "\r\n").encode("ascii"))
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(
+            any(message.startswith("invalid manifest ") for message in self.log_messages())
+        )
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.base / ".disabled").exists())
+        self.assertFalse((self.base / ".apply-pending").exists())
 
 
 if __name__ == "__main__":

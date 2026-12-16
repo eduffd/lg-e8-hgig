@@ -57,9 +57,12 @@ A healthy install reports:
 hook: ok
 tvservice: pid=<pid> cave=yes
 mounts: 7/7 active and matching
+manifest: ok
+disabled: no
+apply-pending: no
 ```
 
-The `mounts` count covers tvservice, both settings descriptors in JSON and BSON, the settings `main.js`, and the settings `appinfo.json`.
+The `mounts` count covers the seven entries in `mounts.manifest`: tvservice, both settings descriptors in JSON and BSON, the settings `main.js`, and the settings `appinfo.json`. `manifest` reports whether `mounts.manifest` is present, `disabled` reports whether `.disabled` is present, and `apply-pending` reports whether `.apply-pending` is present.
 
 Checked on the test TV after a reboot with the boot hook active:
 
@@ -76,6 +79,7 @@ Not verified:
 - No optical measurement or colorimeter reading was taken.
 - HLG is implemented with the E9 HLG HGIG table but no live HLG source was tested.
 - The menu text was not photographed. The settings app metadata has its V8 snapshot disabled, a launched settings renderer started without an app snapshot, and the patched `main.js` is mounted in place; the label was not viewed on screen.
+- The manifest-driven boot hook has not yet been run on TV hardware. The hardware checks above were recorded with the earlier hardcoded hook.
 
 ## How it works
 
@@ -100,17 +104,20 @@ The E9 tables in `assets/hgig_hdr.bin` and `assets/hgig_hlg.bin` come from `guTo
 
 ### Boot hook
 
+`tv_model.py` owns the E8 05.50.70 paths, hook path, stock SHA-256 values, and the ordered seven-artifact table. The installer writes `mounts.manifest` as LF-terminated `kind|relative_src|destination` lines, so the installer, verifier, and hook share one artifact list.
+
 `/var/lib/webosbrew/init.d/60-lg-e8-hgig` runs `/home/root/lg-e8-hgig/startup.sh`. The name sorts after `50-tvweb` and before `edid-hfvsdb` and `tm-inject`.
 
 The startup script:
 
-1. Verifies the patched tvservice hash and required files.
-2. Writes `.apply-pending`.
-3. Bind-mounts the settings files and tvservice binary.
-4. Stops and starts tvservice with `DEBUG_STATUS=0`.
-5. Restarts SettingsService and SAM, so the settings descriptors and app metadata reload.
-6. Restores the foreground app captured before the service restarts, unless it was Home.
-7. Removes `.apply-pending` and logs to `/home/root/lg-e8-hgig/startup.log`.
+1. Reads `mounts.manifest` and exits safely if it is missing or invalid. The `tvservice` entry supplies the patched binary and its bind target; the `ui` entries supply the settings files.
+2. Verifies the patched tvservice hash and required manifest-listed files.
+3. Writes `.apply-pending`.
+4. Bind-mounts the settings files and tvservice binary from the manifest entries.
+5. Stops and starts tvservice with `DEBUG_STATUS=0`.
+6. Restarts SettingsService and SAM, so the settings descriptors and app metadata reload.
+7. Restores the foreground app captured before the service restarts, unless it was Home.
+8. Removes `.apply-pending` and logs to `/home/root/lg-e8-hgig/startup.log`.
 
 If the TV reboots before step 7, the next boot sees `.apply-pending` and creates `.disabled` instead of applying the patch again. Delete `.disabled` to re-enable the hook:
 
