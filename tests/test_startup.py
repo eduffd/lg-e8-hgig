@@ -3,12 +3,17 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-TARGET = "/mnt/lg/tvservice/lgapp/tvservice"
-SETTINGS_APP = "/usr/palm/applications/com.palm.app.settings"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import tv_model as tm
+
+TARGET = tm.TVSERVICE_ARTIFACT.destination
 
 SH = shutil.which("sh")
 if SH is None and os.name == "nt":
@@ -95,14 +100,14 @@ initctl() (
         for p in "$proc"/[0-9]*; do
           if [ -f "$p/target" ]; then
             read -r t < "$p/target"
-            if [ "$t" = "${LG_E8_TARGET:?}" ]; then
+            if [ "$t" = "${FAKE_TARGET:?}" ]; then
               printf 'start-while-old-pid-alive\n' >> "$state/calls.log"
             fi
           fi
         done
         printf 'tvservice start/running, process 5001\n' > "$state/tv_running"
         mkdir -p "$proc/5001"
-        printf '%s\n' "${LG_E8_TARGET:?}" > "$proc/5001/target"
+        printf '%s\n' "${FAKE_TARGET:?}" > "$proc/5001/target"
         printf '00010000-01510000 r-xp 00000000 b3:35 1709 /mnt/lg/tvservice/lgapp/tvservice\n01510000-01512000 r-xp 04c2a000 b3:35 1709 /mnt/lg/tvservice/lgapp/tvservice\n' > "$proc/5001/maps"
       fi
       ;;
@@ -156,7 +161,6 @@ class StartupHookTest(unittest.TestCase):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="lg-e8-hook-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.base = self.tmp / "base"
-        self.ui = self.base / "ui"
         self.state = self.tmp / "state"
         self.proc = self.tmp / "proc"
         self.mountinfo = self.tmp / "mountinfo"
@@ -166,28 +170,24 @@ class StartupHookTest(unittest.TestCase):
         self.fakebin.mkdir()
         write_text(self.mountinfo, "")
         write_text(self.fakebin / "luna-send", LUNA_SEND, mode=0o755)
-        for name in (
-            "description.json",
-            "description.bson",
-            "override.json",
-            "override.bson",
-            "main.js",
-            "appinfo.json",
-        ):
-            write_text(self.ui / name, name + "\n")
+        for artifact in tm.UI_ARTIFACTS:
+            write_text(
+                self.base / artifact.source,
+                artifact.source.rsplit("/", 1)[-1] + "\n",
+            )
         payload = b"#!/bin/sh\necho patched-tvservice\n"
-        write_text(self.base / "tvservice_patched", payload.decode(), mode=0o755)
-        shutil.copyfile(ROOT / "startup.sh", self.base / "startup.sh")
+        write_text(self.base / tm.TVSERVICE_ARTIFACT.source, payload.decode(), mode=0o755)
+        shutil.copyfile(ROOT / tm.STARTUP_SCRIPT, self.base / tm.STARTUP_SCRIPT)
         digest = hashlib.sha256(payload).hexdigest()
-        write_text(self.base / "tvservice.sha256", digest + "\n")
+        write_text(self.base / tm.TVSERVICE_SHA256_FILE, digest + "\n")
+        write_text(self.base / tm.MANIFEST_NAME, tm.render_manifest())
 
     def run_hook(self, original="com.webos.app.hdmi1", settings_input="hdmi2"):
         env = dict(os.environ)
         env.update(
             {
                 "LG_E8_BASE": sh_path(self.base),
-                "LG_E8_TARGET": TARGET,
-                "LG_E8_SETTINGS_APP": SETTINGS_APP,
+                "FAKE_TARGET": TARGET,
                 "LG_E8_PROC": sh_path(self.proc),
                 "LG_E8_MOUNTINFO": sh_path(self.mountinfo),
                 "LG_E8_PATH_PREFIX": sh_path(self.fakebin),
@@ -285,6 +285,67 @@ class StartupHookTest(unittest.TestCase):
         self.assertFalse((self.base / ".apply-pending").exists())
         self.assertIn("disabled: previous boot did not finish", self.log_messages())
         self.assertEqual(self.calls(), [])
+
+    def test_missing_manifest_logs_and_exits_safely(self):
+        (self.base / tm.MANIFEST_NAME).unlink()
+        result = self.run_hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(
+            any(
+                message.startswith("missing ") and message.endswith(tm.MANIFEST_NAME)
+                for message in self.log_messages()
+            )
+        )
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.base / ".disabled").exists())
+        self.assertFalse((self.base / ".apply-pending").exists())
+
+    def assert_invalid_manifest_safely(self, result):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(
+            any(message.startswith("invalid manifest ") for message in self.log_messages())
+        )
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.read(self.mountinfo), "")
+        self.assertFalse((self.base / ".disabled").exists())
+        self.assertFalse((self.base / ".apply-pending").exists())
+
+    def test_crlf_manifest_logs_invalid_and_exits_safely(self):
+        manifest = self.base / tm.MANIFEST_NAME
+        manifest.write_bytes(tm.render_manifest().replace("\n", "\r\n").encode("ascii"))
+        self.assert_invalid_manifest_safely(self.run_hook())
+
+    def test_unterminated_manifest_logs_invalid_and_exits_safely(self):
+        manifest = self.base / tm.MANIFEST_NAME
+        manifest.write_bytes(tm.render_manifest()[:-1].encode("ascii"))
+        self.assert_invalid_manifest_safely(self.run_hook())
+
+    def test_incomplete_manifest_logs_invalid_and_exits_safely(self):
+        lines = tm.render_manifest().splitlines()
+        for kept in (lines[:1], lines[:-1]):
+            self.setUp()
+            manifest = self.base / tm.MANIFEST_NAME
+            manifest.write_bytes(("\n".join(kept) + "\n").encode("ascii"))
+            with self.subTest(lines=len(kept)):
+                self.assert_invalid_manifest_safely(self.run_hook())
+
+    def test_duplicate_ui_manifest_logs_invalid_and_exits_safely(self):
+        lines = tm.render_manifest().splitlines()
+        main_line = lines[-2]
+        _, main_rel, main_dst = main_line.split("|")
+        cases = (
+            main_line,
+            "ui|%s|/etc/palm/other.json" % main_rel,
+            "ui|ui/other.json|%s" % main_dst,
+        )
+        for replacement in cases:
+            self.setUp()
+            manifest = self.base / tm.MANIFEST_NAME
+            manifest.write_bytes(
+                ("\n".join(lines[:-1] + [replacement]) + "\n").encode("ascii")
+            )
+            with self.subTest(line=replacement):
+                self.assert_invalid_manifest_safely(self.run_hook())
 
 
 if __name__ == "__main__":
