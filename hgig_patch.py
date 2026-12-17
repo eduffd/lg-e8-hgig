@@ -323,7 +323,7 @@ PATCHERS = {
 def patch_settings(stock_files):
     for name in tm.UI_ARTIFACT_NAMES:
         raw = stock_files[name]
-        if hashlib.sha256(raw).hexdigest() != tm.STOCK_SETTINGS_SHA256[name]:
+        if hashlib.sha256(raw).hexdigest() != STOCK_SETTINGS_SHA256[name]:
             raise ValueError("unsupported stock file: %s" % name)
 
     result = {name: PATCHERS[name](stock_files[name]) for name in tm.UI_ARTIFACT_NAMES}

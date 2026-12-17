@@ -12,20 +12,55 @@ if str(ROOT) not in sys.path:
 import e8_hgig
 import tv_model as tm
 
+EXPECTED_ARTIFACTS = (
+    (
+        "tvservice",
+        "tvservice_patched",
+        "/mnt/lg/tvservice/lgapp/tvservice",
+        "c49db33db82f73ffdbd1dfe757d50c948505c524d02f9198a4f2997025a38764",
+    ),
+    (
+        "ui",
+        "ui/description.json",
+        "/etc/palm/description.json",
+        "e0eaccf4f7e77dc945d7f6b758c88dd4270651a8bbae2f027dd63b2fc4cbd87c",
+    ),
+    (
+        "ui",
+        "ui/description.bson",
+        "/etc/palm/description.bson",
+        "a74ff53d15f8147890b2f9880cf4819da1863b909eccf3728f56b4e6f62ce50c",
+    ),
+    (
+        "ui",
+        "ui/override.json",
+        "/etc/palm/override.json",
+        "9f95fc444a2f29fc7872ae47b89987f20d7029bd0ee1665e466a97691975aea6",
+    ),
+    (
+        "ui",
+        "ui/override.bson",
+        "/etc/palm/override.bson",
+        "5a7c49840f4fcaeed7e55001dad4b023c16290b55cc685a1db641e977dd9543a",
+    ),
+    (
+        "ui",
+        "ui/main.js",
+        "/usr/palm/applications/com.palm.app.settings/main.js",
+        "e4e7b4f1989b2f5f473fdaa1179f5d4ae738cf8ecc7d439f79b646e7b28af839",
+    ),
+    (
+        "ui",
+        "ui/appinfo.json",
+        "/usr/palm/applications/com.palm.app.settings/appinfo.json",
+        "3074a6d250110f2ecdc1e0cd16a635bdad591d3c2f99f15ea53bdf175278d32a",
+    ),
+)
+
 
 class ModelTest(unittest.TestCase):
     def test_artifact_table_and_manifest_cover_seven_artifacts(self):
-        self.assertEqual(len(tm.ARTIFACTS), 7)
-        kinds = [artifact.kind for artifact in tm.ARTIFACTS]
-        self.assertEqual(kinds.count("tvservice"), 1)
-        self.assertEqual(kinds.count("ui"), 6)
-        self.assertEqual(tm.ARTIFACTS[0].kind, "tvservice")
-        for artifact in tm.ARTIFACTS:
-            self.assertFalse(artifact.source.startswith("/"))
-            self.assertTrue(artifact.destination.startswith("/"))
-            self.assertRegex(artifact.stock_sha256, r"^[0-9a-f]{64}$")
-        self.assertEqual(len({artifact.source for artifact in tm.ARTIFACTS}), 7)
-        self.assertEqual(len({artifact.destination for artifact in tm.ARTIFACTS}), 7)
+        self.assertEqual(tm.ARTIFACTS, EXPECTED_ARTIFACTS)
         manifest = tm.render_manifest()
         self.assertNotIn("\r", manifest)
         self.assertTrue(manifest.endswith("\n"))

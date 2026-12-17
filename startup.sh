@@ -105,7 +105,13 @@ load_manifest() {
     BIN=
     TARGET=
     tvservice=0
-    while IFS='|' read -r kind rel dst extra; do
+    ui=0
+    lines=0
+    seen_rel=
+    seen_dst=
+    [ -n "$(tail -c 1 "$MANIFEST")" ] && return 1
+    while IFS='|' read -r kind rel dst extra || [ -n "$kind" ]; do
+        lines=$((lines + 1))
         case "$kind$rel$dst$extra" in
             *"$CR"*) return 1 ;;
         esac
@@ -114,18 +120,26 @@ load_manifest() {
         [ "${rel#/}" = "$rel" ] || return 1
         [ -n "$dst" ] || return 1
         [ "${dst#/}" = "$dst" ] && return 1
+        case "$seen_rel|" in
+            *"|$rel|"*) return 1 ;;
+        esac
+        case "$seen_dst|" in
+            *"|$dst|"*) return 1 ;;
+        esac
+        seen_rel="$seen_rel|$rel"
+        seen_dst="$seen_dst|$dst"
         case "$kind" in
             tvservice)
-                [ "$tvservice" -eq 0 ] || return 1
-                tvservice=1
+                tvservice=$((tvservice + 1))
+                [ "$tvservice" -eq 1 ] || return 1
                 BIN=$BASE/$rel
                 TARGET=$dst
                 ;;
-            ui) ;;
+            ui) ui=$((ui + 1)) ;;
             *) return 1 ;;
         esac
     done < "$MANIFEST"
-    [ "$tvservice" -eq 1 ]
+    [ "$tvservice" -eq 1 ] && [ "$ui" -eq 6 ] && [ "$lines" -eq 7 ]
 }
 
 bind_ui() {
