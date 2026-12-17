@@ -4,6 +4,7 @@ import pathlib
 import struct
 import sys
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -72,7 +73,7 @@ class BsonTest(unittest.TestCase):
             "unsupported type": b"\x08\x00\x00\x00\x05b\x00\x00",
             "empty string": struct.pack("<i", 12) + b"\x02s\x00" + struct.pack("<i", 0) + b"\x00",
             "array keys": array_with_bad_keys,
-            "value past end": struct.pack("<i", 9) + b"\x10b\x00" + struct.pack("<i", 1) + b"\x00",
+            "value beyond declared document length": struct.pack("<i", 9) + b"\x10b\x00" + struct.pack("<i", 1) + b"\x00",
         }
 
         for label, raw in cases.items():
@@ -182,20 +183,20 @@ class PatchOverrideTest(unittest.TestCase):
 
 
 class PatchTextTest(unittest.TestCase):
+    STOCK_SNIPPET = b'case"onoff":return{on:Object(r.b)("On"),off:Object(r.b)("Off")};'
+    PATCHED_SNIPPET = b'case"onoff":return{on:Object(r.b)("On"),off:Object(r.b)("Off"),HGIG:"HGIG"};'
+
     def test_patch_main_js_replaces_onoff_snippet_once(self):
-        raw = b"before;" + hgig_patch.ONOFF_STOCK + b"after;"
+        patched = hgig_patch.patch_main_js(b"before;" + self.STOCK_SNIPPET + b"after;")
 
-        patched = hgig_patch.patch_main_js(raw)
-
-        self.assertEqual(patched, b"before;" + hgig_patch.ONOFF_PATCHED + b"after;")
-        self.assertEqual(patched.count(hgig_patch.ONOFF_STOCK), 0)
-        self.assertIn(b'HGIG:"HGIG"', patched)
+        self.assertEqual(patched, b"before;" + self.PATCHED_SNIPPET + b"after;")
+        self.assertEqual(patched.count(self.STOCK_SNIPPET), 0)
 
     def test_patch_main_js_rejects_wrong_content(self):
         for raw in (
             b"",
             b'case"onoff":return{};',
-            hgig_patch.ONOFF_STOCK + hgig_patch.ONOFF_STOCK,
+            self.STOCK_SNIPPET + self.STOCK_SNIPPET,
         ):
             with self.subTest(raw=raw):
                 with self.assertRaises(ValueError):
@@ -247,8 +248,8 @@ class ElfOffsetTest(unittest.TestCase):
 class AssetPinTest(unittest.TestCase):
     def test_load_asset_enforces_pinned_hash_and_length(self):
         pins = {
-            "hgig_hdr.bin": (1632, "e2cbd0fe2644e0a2b2723cf5c9ec40bc9d2cd582f8d5550cfecda6cd361dc04d"),
-            "hgig_hlg.bin": (1224, "88c91efff96fd10756393ab343b8892904975dd791818a714e39fb0c66c00cf0"),
+            "hgig_hdr.bin": (1632, hgig_patch.HGIG_HDR_SHA256),
+            "hgig_hlg.bin": (1224, hgig_patch.HGIG_HLG_SHA256),
         }
 
         for name, (length, digest) in pins.items():
@@ -280,6 +281,16 @@ class StockRejectionTest(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             hgig_patch.patch_settings(stock)
+
+        real_hashes = {name: hashlib.sha256(raw).hexdigest() for name, raw in stock.items()}
+        for name in names:
+            with self.subTest(name):
+                hashes = dict(real_hashes)
+                hashes[name] = "0" * 64
+                with mock.patch.object(hgig_patch, "STOCK_SETTINGS_SHA256", hashes):
+                    with self.assertRaises(ValueError) as caught:
+                        hgig_patch.patch_settings(stock)
+                self.assertEqual(str(caught.exception), f"unsupported stock file: {name}")
 
 
 if __name__ == "__main__":
