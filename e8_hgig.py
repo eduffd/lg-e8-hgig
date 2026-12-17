@@ -91,11 +91,14 @@ def ensure_webosbrew(remote):
     output = remote.run_text(
         "test -d %s && echo initd=yes || echo initd=no\n"
         "test -f %s && echo startup=yes || echo startup=no\n"
+        "command -v python2 >/dev/null 2>&1 && echo python2=yes || echo python2=no\n"
         % (shlex.quote(init_dir), shlex.quote(startup))
     )
     lines = set(line.strip() for line in output.splitlines() if line.strip())
     if "initd=yes" not in lines or "startup=yes" not in lines:
         fail("%s startup hooks were not found on the TV" % init_dir)
+    if "python2=yes" not in lines:
+        fail("python2 was not found on the TV")
 
 
 def install_state(remote):
@@ -145,6 +148,13 @@ def build_install_files(patched_tv, patched_ui):
             Path(__file__).resolve().with_name(tm.STARTUP_SCRIPT).read_bytes().replace(b"\r\n", b"\n")
         )
         (staging / tm.STARTUP_SCRIPT).write_bytes(startup)
+        inject = (
+            Path(__file__).resolve().with_name(tm.INJECT_SCRIPT).read_bytes().replace(b"\r\n", b"\n")
+        )
+        (staging / tm.INJECT_SCRIPT).write_bytes(inject)
+        (staging / tm.PATCH_MANIFEST_NAME).write_bytes(
+            hp.render_patch_manifest().encode("ascii")
+        )
         (staging / tm.HOOK_NAME).write_bytes(
             ("#!/bin/sh\nexec /bin/sh %s/%s\n" % (BASE, tm.STARTUP_SCRIPT)).encode("ascii")
         )
@@ -156,7 +166,7 @@ def build_install_files(patched_tv, patched_ui):
 
 def verify_state(remote):
     checks = []
-    for artifact in tm.ARTIFACTS:
+    for artifact in tm.UI_ARTIFACTS:
         src = BASE + "/" + artifact.source
         checks.append(
             "check_pair %s %s %s"
@@ -189,7 +199,10 @@ def verify_state(remote):
             "  if [ \"$(readlink \"$p/exe\" 2>/dev/null)\" = \"$TARGET\" ]; then pid=${p#/proc/}; break; fi",
             "done",
             "echo \"tvpid=${pid:-none}\"",
-            "if [ -n \"$pid\" ] && grep -q '^01510000-' \"/proc/$pid/maps\" 2>/dev/null; then echo 'cave yes'; else echo 'cave no'; fi",
+            "if [ -n \"$pid\" ] && grep -q '^%08x-' \"/proc/$pid/maps\" 2>/dev/null; then echo 'cave yes'; else echo 'cave no'; fi"
+            % hp.CAVE_VADDR,
+            "if python2 \"$BASE/%s\" check \"$BASE/%s\" \"$TARGET\" \"$BASE/%s\" >/dev/null 2>&1; then echo 'patch live'; else echo 'patch missing'; fi"
+            % (tm.INJECT_SCRIPT, tm.TVSERVICE_ARTIFACT.source, tm.PATCH_MANIFEST_NAME),
             *checks,
             "echo 'log:'; tail -n 8 \"$BASE/startup.log\" 2>/dev/null || true",
         ]
@@ -218,6 +231,8 @@ def verify_state(remote):
             parsed["apply_pending"] = line.split(" ", 1)[1]
         elif line.startswith("cave "):
             parsed["cave"] = line.split(" ", 1)[1]
+        elif line.startswith("patch "):
+            parsed["patch"] = line.split(" ", 1)[1]
         elif " bound=" in line:
             parts = line.split(" ")
             parsed[parts[0]] = (parts[1].split("=", 1)[1], parts[2].split("=", 1)[1])
@@ -225,14 +240,16 @@ def verify_state(remote):
         parsed.get("hook") == "yes"
         and parsed.get("tvpid") not in (None, "none")
         and parsed.get("cave") == "yes"
-        and all(parsed.get(artifact_label(artifact)) == ("yes", "yes") for artifact in tm.ARTIFACTS)
+        and parsed.get("patch") == "live"
+        and all(parsed.get(artifact_label(artifact)) == ("yes", "yes") for artifact in tm.UI_ARTIFACTS)
     )
     print("hook: %s" % ("ok" if parsed.get("hook") == "yes" else "missing"))
     print("tvservice: pid=%s cave=%s" % (parsed.get("tvpid", "none"), parsed.get("cave", "no")))
+    print("patch: %s" % parsed.get("patch", "missing"))
     mounted = sum(
-        1 for artifact in tm.ARTIFACTS if parsed.get(artifact_label(artifact)) == ("yes", "yes")
+        1 for artifact in tm.UI_ARTIFACTS if parsed.get(artifact_label(artifact)) == ("yes", "yes")
     )
-    print("mounts: %d/%d active and matching" % (mounted, len(tm.ARTIFACTS)))
+    print("mounts: %d/%d active and matching" % (mounted, len(tm.UI_ARTIFACTS)))
     print("manifest: %s" % ("ok" if parsed.get("manifest") == "yes" else "missing"))
     print("disabled: %s" % parsed.get("disabled", "no"))
     print("apply-pending: %s" % parsed.get("apply_pending", "no"))
@@ -280,6 +297,8 @@ def cmd_install(args):
                 staging / tm.TVSERVICE_SHA256_FILE,
                 staging / tm.MANIFEST_NAME,
                 staging / tm.STARTUP_SCRIPT,
+                staging / tm.INJECT_SCRIPT,
+                staging / tm.PATCH_MANIFEST_NAME,
                 staging / tm.HOOK_NAME,
             ],
             BASE + "/.new",
@@ -296,7 +315,12 @@ def cmd_install(args):
         for artifact in tm.ARTIFACTS
     ]
     chmod_data = " ".join(
-        ["\"$BASE/%s\"" % tm.TVSERVICE_SHA256_FILE, "\"$BASE/%s\"" % tm.MANIFEST_NAME]
+        [
+            "\"$BASE/%s\"" % tm.TVSERVICE_SHA256_FILE,
+            "\"$BASE/%s\"" % tm.MANIFEST_NAME,
+            "\"$BASE/%s\"" % tm.INJECT_SCRIPT,
+            "\"$BASE/%s\"" % tm.PATCH_MANIFEST_NAME,
+        ]
         + ["\"$BASE/%s\"" % artifact.source for artifact in tm.UI_ARTIFACTS]
     )
     remote.run_text(
@@ -311,6 +335,9 @@ def cmd_install(args):
                 % (tm.TVSERVICE_SHA256_FILE, tm.TVSERVICE_SHA256_FILE),
                 "mv -f \"$NEW/%s\" \"$BASE/%s\"" % (tm.MANIFEST_NAME, tm.MANIFEST_NAME),
                 "mv -f \"$NEW/%s\" \"$BASE/%s\"" % (tm.STARTUP_SCRIPT, tm.STARTUP_SCRIPT),
+                "mv -f \"$NEW/%s\" \"$BASE/%s\"" % (tm.INJECT_SCRIPT, tm.INJECT_SCRIPT),
+                "mv -f \"$NEW/%s\" \"$BASE/%s\""
+                % (tm.PATCH_MANIFEST_NAME, tm.PATCH_MANIFEST_NAME),
                 *artifact_moves,
                 "mv -f \"$NEW/%s\" %s" % (tm.HOOK_NAME, shlex.quote(HOOK)),
                 "chmod 755 \"$BASE/%s\" \"$BASE/%s\" %s"
@@ -348,12 +375,14 @@ def cmd_uninstall(args):
         [
             "BASE=%s" % shlex.quote(BASE),
             "rm -f %s" % shlex.quote(HOOK),
-            "rm -f %s \"$BASE/%s\" \"$BASE/%s\" \"$BASE/%s\" \"$BASE/startup.log\" \"$BASE/.disabled\" \"$BASE/.apply-pending\""
+            "rm -f %s \"$BASE/%s\" \"$BASE/%s\" \"$BASE/%s\" \"$BASE/%s\" \"$BASE/%s\" \"$BASE/startup.log\" \"$BASE/.disabled\" \"$BASE/.apply-pending\""
             % (
                 artifact_paths,
                 tm.TVSERVICE_SHA256_FILE,
                 tm.MANIFEST_NAME,
                 tm.STARTUP_SCRIPT,
+                tm.INJECT_SCRIPT,
+                tm.PATCH_MANIFEST_NAME,
             ),
             "rm -rf \"$BASE/.new\"",
             "rmdir \"$BASE/%s\" 2>/dev/null || true" % tm.UI_DIR,

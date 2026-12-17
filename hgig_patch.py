@@ -340,3 +340,13 @@ def patch_settings(stock_files):
     if len(patched_overrides) != 16 or any(item.get("vtype") != "ArrayExt" for item in patched_overrides):
         raise ValueError("patched override validation failed")
     return result
+
+
+def render_patch_manifest():
+    lines = [
+        "cave|0x%x|0x%x|0x%x" % (CAVE_VADDR, CAVE_OFFSET, CAVE_SIZE)
+    ]
+    for va in sorted(PATCHES):
+        old, new = PATCHES[va]
+        lines.append("site|0x%x|%s|%s" % (va, old.hex(), new.hex()))
+    return "\n".join(lines) + "\n"

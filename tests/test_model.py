@@ -10,6 +10,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import e8_hgig
+import hgig_patch
 import tv_model as tm
 
 EXPECTED_ARTIFACTS = (
@@ -108,8 +109,21 @@ class ModelTest(unittest.TestCase):
                 )
             else:
                 self.assertEqual(data, patched_tv)
-        for name in (tm.STARTUP_SCRIPT, tm.HOOK_NAME):
+        for name in (
+            tm.STARTUP_SCRIPT,
+            tm.INJECT_SCRIPT,
+            tm.PATCH_MANIFEST_NAME,
+            tm.HOOK_NAME,
+        ):
             self.assertNotIn(b"\r", (staging / name).read_bytes())
+        self.assertEqual(
+            (staging / tm.PATCH_MANIFEST_NAME).read_bytes(),
+            hgig_patch.render_patch_manifest().encode("ascii"),
+        )
+        self.assertEqual(
+            (staging / tm.INJECT_SCRIPT).read_bytes(),
+            (ROOT / tm.INJECT_SCRIPT).read_bytes().replace(b"\r\n", b"\n"),
+        )
 
 
 if __name__ == "__main__":

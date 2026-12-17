@@ -3,9 +3,10 @@
 PATH="${LG_E8_PATH_PREFIX:+$LG_E8_PATH_PREFIX:}/sbin:/usr/sbin:/bin:/usr/bin:$PATH"
 
 BASE=${LG_E8_BASE:-/home/root/lg-e8-hgig}
-PROC=${LG_E8_PROC:-/proc}
 MOUNTINFO=${LG_E8_MOUNTINFO:-/proc/self/mountinfo}
 MANIFEST=$BASE/mounts.manifest
+INJECT=$BASE/tvservice_inject.py
+PATCH=$BASE/tvservice.patch
 LOG=$BASE/startup.log
 PENDING=$BASE/.apply-pending
 DISABLED=$BASE/.disabled
@@ -154,11 +155,12 @@ unbind_ui() {
     while IFS='|' read -r kind rel dst; do
         [ "$kind" = "ui" ] || continue
         unbind_file "$BASE/$rel" "$dst"
-    done
+    done < "$MANIFEST"
 }
 
-pair_ok_all() {
+ui_pair_ok_all() {
     while IFS='|' read -r kind rel dst; do
+        [ "$kind" = "ui" ] || continue
         pair_ok "$BASE/$rel" "$dst" || return 1
     done < "$MANIFEST"
     return 0
@@ -169,57 +171,16 @@ pair_ok() {
     [ "$(file_hash "$1")" = "$(file_hash "$2")" ]
 }
 
-find_tvpid() {
-    for p in "$PROC"/[0-9]*; do
-        if [ "$(readlink "$p/exe" 2>/dev/null)" = "$TARGET" ]; then
-            echo "${p##*/}"
-            return 0
-        fi
-    done
-    return 1
-}
-
-is_patched_running() {
-    pid=$(find_tvpid) || return 1
-    grep -q '^01510000-' "$PROC/$pid/maps" 2>/dev/null
+patch_check() {
+    python2 "$INJECT" check "$BIN" "$TARGET" "$PATCH" >/dev/null 2>&1
 }
 
 active_complete() {
     [ -f "$MANIFEST" ] || return 1
     load_manifest || return 1
     [ -f "$BIN" ] || return 1
-    pair_ok_all || return 1
-    is_patched_running
-}
-
-restart_tvservice() {
-    log "stopping tvservice"
-    initctl stop tvservice DEBUG_STATUS=0 >/dev/null 2>&1
-    n=0
-    while initctl status tvservice 2>/dev/null | grep -q 'start/running'; do
-        [ "$n" -ge 20 ] && return 1
-        sleep 1
-        n=$((n + 1))
-    done
-    n=0
-    while find_tvpid >/dev/null 2>&1; do
-        [ "$n" -ge 20 ] && return 1
-        sleep 1
-        n=$((n + 1))
-    done
-    sleep 6
-    log "starting tvservice"
-    initctl start tvservice DEBUG_STATUS=0 >/dev/null 2>&1 || return 1
-    n=0
-    while [ "$n" -lt 30 ]; do
-        if is_patched_running; then
-            log "tvservice running pid=$(find_tvpid)"
-            return 0
-        fi
-        sleep 1
-        n=$((n + 1))
-    done
-    return 1
+    ui_pair_ok_all || return 1
+    patch_check
 }
 
 restore_foreground() {
@@ -245,6 +206,7 @@ log "start"
 
 command -v initctl >/dev/null 2>&1 || exit 0
 command -v luna-send >/dev/null 2>&1 || exit 0
+command -v python2 >/dev/null 2>&1 || { log "missing python2"; exit 0; }
 
 if active_complete; then
     rm -f "$PENDING"
@@ -262,7 +224,7 @@ if ! load_manifest; then
     exit 0
 fi
 
-for file in "$BIN" "$BASE/tvservice.sha256" "$BASE/startup.sh"; do
+for file in "$BIN" "$BASE/tvservice.sha256" "$BASE/startup.sh" "$INJECT" "$PATCH"; do
     if [ ! -f "$file" ]; then
         log "missing $file"
         exit 0
@@ -298,19 +260,13 @@ if ! bind_ui; then
     finish_disabled "UI bind mount failed"
 fi
 
-log "binding tvservice"
-if ! bind_file "$BIN" "$TARGET"; then
+log "patching tvservice"
+if ! patch_out=$(python2 "$INJECT" ensure "$BIN" "$TARGET" "$PATCH" 2>&1); then
+    log "tvservice live patch failed: $patch_out"
     unbind_ui
-    finish_disabled "tvservice bind mount failed"
+    finish_disabled "tvservice live patch failed"
 fi
-
-if ! restart_tvservice; then
-    log "patched tvservice failed to start; restoring stock"
-    unbind_file "$BIN" "$TARGET"
-    initctl start tvservice DEBUG_STATUS=0 >/dev/null 2>&1
-    unbind_ui
-    finish_disabled "tvservice restart failed"
-fi
+log "$patch_out"
 
 log "restarting SettingsService"
 initctl restart SettingsService >/dev/null 2>&1
@@ -324,11 +280,10 @@ log "restoring foreground"
 restore_foreground "$original_fg"
 
 sleep 2
-if ! is_patched_running; then
-    log "tvservice stopped after restart"
-    unbind_file "$BIN" "$TARGET"
+if ! patch_check; then
+    log "tvservice patch not active"
     unbind_ui
-    finish_disabled "tvservice did not stay running"
+    finish_disabled "tvservice patch did not stay active"
 fi
 
 finish_ok
