@@ -1,6 +1,6 @@
 # LG E8 HGIG agent rules
 
-`tv_model.py` is the single owner of the E8 TV paths, the boot hook path, the stock SHA-256 values, and the ordered seven-artifact table. Read it before you change TV paths, artifacts, hashes, the installer, or the boot hook.
+`tv_model.py` is the single owner of the stock SHA-256 values, the seven-artifact table, and the manifest layout. It also defines the E8 TV paths and the boot hook path. Read it before you change paths, artifacts, hashes, the installer, or the boot hook.
 
 ## Verification
 
@@ -19,8 +19,8 @@ Real-TV install, reboot, and SSH verification are hardware-gated. Do not touch a
 
 | Rule | Enforced by |
 | --- | --- |
-| Change TV paths, the hook path, stock SHA-256 values, or the seven-artifact table only in `tv_model.py`. | `tests/test_model.py` pins the artifact table and manifest, compares README stock hashes with the model, and checks LF staging. |
+| Keep artifact destinations, stock SHA-256 values, and the manifest layout in `tv_model.py`. Keep README stock hashes equal to the model. | `tests/test_model.py` pins the artifact table and manifest, compares README stock hashes with the model, and checks LF staging. |
 | Keep `mounts.manifest` LF-terminated with one `tvservice` and six unique `ui` entries. Reject missing or invalid manifests in the boot hook. | `startup.sh` `load_manifest` and `tests/test_startup.py` cover valid, missing, incomplete, CRLF, unterminated, and duplicate manifests. |
-| Test patch builders with synthetic fixtures. Keep stock-hash rejection for tvservice and settings inputs. | `tests/test_hgig_patch.py` covers the BSON codec, patch builders, asset pins, and stock-hash rejection. |
+| Test the patch helpers with synthetic fixtures. Keep stock-hash rejection for tvservice and settings inputs. | `tests/test_hgig_patch.py` covers the BSON codec, patch helpers, asset pins, and stock-hash rejection. |
 | Run the checks above before you push. | `.github/workflows/check.yml` runs the same checks on every pull request. |
 | During verification, do not write to the TV or open SSH sessions without the operator's go-ahead. | Operator rule. Real-TV install and reboot remain hardware-gated. |

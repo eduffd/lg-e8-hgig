@@ -89,7 +89,7 @@ Run the test suite on a computer with POSIX `sh` and Python 3:
 python3 -m unittest discover -s tests -v
 ```
 
-The suite runs the boot hook against a fake TV and tests the patch builders on synthetic fixtures with stock-hash rejection. It also compares the README stock hashes with `tv_model.py` and checks that staged files use LF line endings. GitHub Actions runs `sh -n startup.sh` and the test command on Ubuntu in `.github/workflows/check.yml` for pull requests and pushes to `main`.
+The suite runs the boot hook against a fake TV and tests the patch helpers on synthetic fixtures. It checks stock-hash rejection for tvservice and settings inputs and compares the README stock hashes with `tv_model.py`. It also checks that staged files use LF line endings. GitHub Actions runs `sh -n startup.sh` and the test command on Ubuntu in `.github/workflows/check.yml` for pull requests and pushes to `main`.
 
 These tests do not access a TV. Real-TV install and reboot checks remain hardware-gated.
 
