@@ -8,6 +8,7 @@ import signal
 import sys
 import time
 
+PTRACE_CONT = 7
 PTRACE_GETREGS = 12
 PTRACE_SETREGS = 13
 PTRACE_ATTACH = 16
@@ -79,6 +80,7 @@ def read_cave(path, offset, size):
 def parse_manifest(raw):
     cave = None
     sites = []
+    calls = []
     seen = set()
     for line in raw.split(b"\n"):
         if not line:
@@ -100,6 +102,12 @@ def parse_manifest(raw):
                 raise ValueError("duplicate patch site 0x%x" % va)
             seen.add(va)
             sites.append((va, old, new))
+        elif parts[0] == b"call" and len(parts) == 3:
+            func = int(parts[1], 0)
+            arg = int(parts[2], 0)
+            if func <= 0 or arg < 0 or arg > 0xffffffff:
+                raise ValueError("invalid call in patch manifest")
+            calls.append((func, arg))
         else:
             raise ValueError("invalid patch manifest line")
     if cave is None or cave[0] <= 0 or cave[1] <= 0 or cave[2] <= 0:
@@ -108,7 +116,9 @@ def parse_manifest(raw):
         raise ValueError("cave address is not page aligned")
     if not sites:
         raise ValueError("patch manifest has no sites")
-    return cave, sites
+    if not calls:
+        raise ValueError("patch manifest has no calls")
+    return cave, sites, calls
 
 
 def read_mem(pid, addr, size):
@@ -298,6 +308,45 @@ def detach(pid, orig):
             os.kill(pid, signal.SIGCONT)
 
 
+def call_function(pid, func, arg):
+    ptrace(PTRACE_ATTACH, pid)
+    orig = None
+    try:
+        sig = wait_stop(pid)
+        if sig != signal.SIGSTOP:
+            raise RuntimeError("unexpected attach stop %d" % sig)
+        orig = UserRegs()
+        ptrace(PTRACE_GETREGS, pid, 0, orig)
+        regs = UserRegs()
+        ctypes.memmove(ctypes.byref(regs), ctypes.byref(orig), ctypes.sizeof(UserRegs))
+        regs.uregs[0] = arg & 0xffffffff
+        regs.uregs[14] = 0
+        regs.uregs[15] = func & ~1
+        if func & 1:
+            regs.uregs[16] |= 0x20
+        else:
+            regs.uregs[16] &= ~0x20
+        ptrace(PTRACE_SETREGS, pid, 0, regs)
+        ptrace(PTRACE_CONT, pid, 0, 0)
+        sig = wait_stop(pid)
+        out = UserRegs()
+        ptrace(PTRACE_GETREGS, pid, 0, out)
+        if sig not in (signal.SIGSEGV, signal.SIGBUS) or out.uregs[15] != 0:
+            raise RuntimeError(
+                "unexpected stop %d at 0x%x from call 0x%x" % (sig, out.uregs[15], func)
+            )
+    finally:
+        if orig is not None:
+            try:
+                ptrace(PTRACE_SETREGS, pid, 0, orig)
+            except OSError:
+                pass
+        try:
+            ptrace(PTRACE_DETACH, pid, 0, 0)
+        except OSError:
+            pass
+
+
 def check_state(pid, target, cave_addr, cave, sites):
     try:
         if os.readlink("/proc/%d/exe" % pid) != target:
@@ -314,7 +363,7 @@ def check_state(pid, target, cave_addr, cave, sites):
         return False
 
 
-def ensure_patch(pid, target, cave_addr, cave, sites):
+def ensure_patch(pid, target, cave_addr, cave, sites, calls):
     if check_state(pid, target, cave_addr, cave, sites):
         print("already patched pid=%d" % pid)
         return
@@ -364,6 +413,8 @@ def ensure_patch(pid, target, cave_addr, cave, sites):
             raise
     finally:
         detach(pid, orig)
+    for func, arg in calls:
+        call_function(pid, func, arg)
     if not check_state(pid, target, cave_addr, cave, sites):
         raise RuntimeError("live patch did not verify after resume")
     print("patched pid=%d cave=0x%x" % (pid, cave_addr))
@@ -375,7 +426,7 @@ def main():
         die("usage: tvservice_inject.py check|ensure PATCHED_BINARY TARGET MANIFEST")
     mode, patched, target, manifest_path = args
     raw = read_file(manifest_path)
-    (cave_addr, cave_offset, cave_size), sites = parse_manifest(raw)
+    (cave_addr, cave_offset, cave_size), sites, calls = parse_manifest(raw)
     cave = read_cave(patched, cave_offset, cave_size)
     pid = find_tvpid(target)
     if not pid:
@@ -387,7 +438,7 @@ def main():
             raise SystemExit(0)
         print("not patched pid=%d" % pid, file=sys.stderr)
         raise SystemExit(1)
-    ensure_patch(pid, target, cave_addr, cave, sites)
+    ensure_patch(pid, target, cave_addr, cave, sites, calls)
 
 
 if __name__ == "__main__":
