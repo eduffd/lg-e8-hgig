@@ -81,6 +81,18 @@ Not verified:
 - The menu text was not photographed. The settings app metadata has its V8 snapshot disabled, a launched settings renderer started without an app snapshot, and the patched `main.js` is mounted in place; the label was not viewed on screen.
 - The manifest-driven boot hook has not yet been run on TV hardware. The hardware checks above were recorded with the earlier hardcoded hook.
 
+## Tests
+
+Run the test suite on a computer with POSIX `sh` and Python 3:
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+The suite runs the boot hook against a fake TV and tests the patch helpers on synthetic fixtures. Asset pins load the repository assets. Stock-hash rejection is tested for tvservice and settings inputs; the full stock `patch_tvservice` and `patch_settings` success paths are not tested because stock firmware is absent. The suite compares the README stock hashes with `tv_model.py` and checks that staged files use LF line endings. GitHub Actions runs `sh -n startup.sh` and the test command on Ubuntu in `.github/workflows/check.yml` for pull requests and pushes to `main`.
+
+These tests do not access a TV. Real-TV install and reboot checks remain hardware-gated.
+
 ## How it works
 
 ### tvservice
