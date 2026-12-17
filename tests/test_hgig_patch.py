@@ -10,6 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import hgig_patch
+import tvservice_inject
 
 
 def build_elf(segments):
@@ -243,6 +244,45 @@ class ElfOffsetTest(unittest.TestCase):
             with self.subTest(va=hex(va)):
                 with self.assertRaises(ValueError):
                     hgig_patch._va_to_offset(data, va)
+
+
+class PatchManifestTest(unittest.TestCase):
+    def test_manifest_matches_patch_table_and_cave(self):
+        cave, sites, calls = tvservice_inject.parse_manifest(
+            hgig_patch.render_patch_manifest().encode("ascii")
+        )
+
+        self.assertEqual(
+            cave,
+            (hgig_patch.CAVE_VADDR, hgig_patch.CAVE_OFFSET, hgig_patch.CAVE_SIZE),
+        )
+        self.assertEqual(
+            sites,
+            [
+                (va, old, new)
+                for va, (old, new) in sorted(hgig_patch.PATCHES.items())
+            ],
+        )
+        self.assertEqual(
+            calls,
+            [
+                (hgig_patch.ENUM_REGISTER_FUNC, hgig_patch.CAVE_VADDR + 0x1000),
+                (hgig_patch.REFRESH_FUNC, 0),
+            ],
+        )
+
+    def test_manifest_requires_a_valid_call(self):
+        manifest = hgig_patch.render_patch_manifest().splitlines()
+        without_call = [line for line in manifest if not line.startswith("call|")]
+        cases = {
+            "missing": "\n".join(without_call) + "\n",
+            "bad entry": "\n".join(without_call + ["call|0x74c35d"]) + "\n",
+            "bad address": "\n".join(without_call + ["call|0|0x1511000"]) + "\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                with self.assertRaises(ValueError):
+                    tvservice_inject.parse_manifest(text.encode("ascii"))
 
 
 class AssetPinTest(unittest.TestCase):

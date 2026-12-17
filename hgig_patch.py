@@ -8,7 +8,7 @@ from pathlib import Path
 import tv_model as tm
 
 TVSERVICE_STOCK_SHA256 = tm.TVSERVICE_STOCK_SHA256
-TVSERVICE_PATCHED_SHA256 = "7f01928394fd4d9bb6951727500927d6ac9b9eb0caacf5a7ab90dd8983f3a892"
+TVSERVICE_PATCHED_SHA256 = "5a2d8a20206cfd3f6d881828f220143d8ce1ef6a0c0469354b7e4ff2a2210451"
 STOCK_SETTINGS_SHA256 = tm.STOCK_SETTINGS_SHA256
 
 HGIG_HDR_SHA256 = "e2cbd0fe2644e0a2b2723cf5c9ec40bc9d2cd582f8d5550cfecda6cd361dc04d"
@@ -17,6 +17,9 @@ HGIG_HLG_SHA256 = "88c91efff96fd10756393ab343b8892904975dd791818a714e39fb0c66c00
 CAVE_OFFSET = 0x4C2A000
 CAVE_VADDR = 0x01510000
 CAVE_SIZE = 0x2000
+ENUM_REGISTER_FUNC = 0x74C35D
+REFRESH_OFFSET = 0x100
+REFRESH_FUNC = CAVE_VADDR + REFRESH_OFFSET + 1
 CAVE_CODE_BYTES = bytes.fromhex(
     "43f60273c0f26e131b78022b03d02de9f041bef64d912de9f04184b00c46"
     "b9f60bd478b1cdf614d0064640f66007c0f2511707f1240507f599680923"
@@ -29,6 +32,11 @@ HELPER_CODE_BYTES = bytes.fromhex(
     "8011c0f26b110020bdf6a0d2bde81080bde81040bef60a92"
 )
 ENUM_STUB_CODE_BYTES = bytes.fromhex("41f20000c0f2511039f73895")
+REFRESH_CODE_BYTES = bytes.fromhex(
+    "f0b56c4686b06a46d208d200954668464ef62513c0f274039847684642f65811"
+    "c0f2d5014df60513c0f274039847032809d24df2fd73c0f27d0398474df2c913"
+    "c0f27d039847a546f0bd"
+)
 
 PATCHES = {
     0x7CE2AC: (bytes.fromhex("2de9f041"), bytes.fromhex("41f1a896")),
@@ -121,6 +129,7 @@ def patch_tvservice(stock):
 
     cave = bytearray(CAVE_SIZE)
     cave[0 : len(CAVE_CODE_BYTES)] = CAVE_CODE_BYTES
+    cave[REFRESH_OFFSET : REFRESH_OFFSET + len(REFRESH_CODE_BYTES)] = REFRESH_CODE_BYTES
     cave[0x200 : 0x200 + len(hdr)] = hdr
     cave[0x860 : 0x860 + len(hlg)] = hlg
     cave[0xD28 : 0xD28 + len(HGIG_HDR)] = HGIG_HDR
@@ -340,3 +349,15 @@ def patch_settings(stock_files):
     if len(patched_overrides) != 16 or any(item.get("vtype") != "ArrayExt" for item in patched_overrides):
         raise ValueError("patched override validation failed")
     return result
+
+
+def render_patch_manifest():
+    lines = [
+        "cave|0x%x|0x%x|0x%x" % (CAVE_VADDR, CAVE_OFFSET, CAVE_SIZE),
+        "call|0x%x|0x%x" % (ENUM_REGISTER_FUNC, CAVE_VADDR + 0x1000),
+        "call|0x%x|0" % REFRESH_FUNC,
+    ]
+    for va in sorted(PATCHES):
+        old, new = PATCHES[va]
+        lines.append("site|0x%x|%s|%s" % (va, old.hex(), new.hex()))
+    return "\n".join(lines) + "\n"

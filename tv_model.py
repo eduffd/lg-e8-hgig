@@ -8,6 +8,8 @@ HOOK = WEBOSBREW_DIR + "/init.d/" + HOOK_NAME
 SETTINGS_APP = "/usr/palm/applications/com.palm.app.settings"
 UI_DIR = "ui"
 STARTUP_SCRIPT = "startup.sh"
+INJECT_SCRIPT = "tvservice_inject.py"
+PATCH_MANIFEST_NAME = "tvservice.patch"
 TVSERVICE_SHA256_FILE = "tvservice.sha256"
 MANIFEST_NAME = "mounts.manifest"
 

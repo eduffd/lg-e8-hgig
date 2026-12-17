@@ -66,6 +66,27 @@ esac
 exit 0
 """
 
+PYTHON_FAKE = """#!/bin/sh
+state=${FAKE_STATE:?}
+printf 'python2 %s\\n' "$*" >> "$state/python.log"
+case "$2" in
+  check)
+    [ -f "$state/patched" ] && exit 0
+    exit 1
+    ;;
+  ensure)
+    if [ -f "$state/ensure_fail" ]; then
+      echo "forced failure" >&2
+      exit 1
+    fi
+    touch "$state/patched"
+    exit 0
+    ;;
+esac
+exit 1
+"""
+
+
 FAKE_SHELL = r"""
 initctl() (
   state=${FAKE_STATE:?}
@@ -170,6 +191,7 @@ class StartupHookTest(unittest.TestCase):
         self.fakebin.mkdir()
         write_text(self.mountinfo, "")
         write_text(self.fakebin / "luna-send", LUNA_SEND, mode=0o755)
+        write_text(self.fakebin / "python2", PYTHON_FAKE, mode=0o755)
         for artifact in tm.UI_ARTIFACTS:
             write_text(
                 self.base / artifact.source,
@@ -178,6 +200,8 @@ class StartupHookTest(unittest.TestCase):
         payload = b"#!/bin/sh\necho patched-tvservice\n"
         write_text(self.base / tm.TVSERVICE_ARTIFACT.source, payload.decode(), mode=0o755)
         shutil.copyfile(ROOT / tm.STARTUP_SCRIPT, self.base / tm.STARTUP_SCRIPT)
+        write_text(self.base / tm.INJECT_SCRIPT, "fake injector\n")
+        write_text(self.base / tm.PATCH_MANIFEST_NAME, "cave|0x1510000|0x4c2a000|0x2000\n")
         digest = hashlib.sha256(payload).hexdigest()
         write_text(self.base / tm.TVSERVICE_SHA256_FILE, digest + "\n")
         write_text(self.base / tm.MANIFEST_NAME, tm.render_manifest())
@@ -219,14 +243,19 @@ class StartupHookTest(unittest.TestCase):
                 messages.append(parts[2])
         return messages
 
-    def test_happy_apply_logs_applied_with_seven_mounts(self):
+    def test_happy_apply_live_patches_and_binds_six_ui_files(self):
         result = self.run_hook()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("applied", self.log_messages())
-        self.assertIn("tvservice running pid=5001", self.log_messages())
         mounts = [line for line in self.calls() if line.startswith("mount --bind ")]
-        self.assertEqual(len(mounts), 7)
-        self.assertEqual(len(self.read(self.mountinfo).splitlines()), 7)
+        self.assertEqual(len(mounts), 6)
+        self.assertEqual(len(self.read(self.mountinfo).splitlines()), 6)
+        calls = self.calls()
+        self.assertNotIn("initctl stop tvservice DEBUG_STATUS=0", calls)
+        self.assertNotIn("initctl start tvservice DEBUG_STATUS=0", calls)
+        python_log = self.read(self.state / "python.log")
+        self.assertIn("python2 ", python_log)
+        self.assertIn(" ensure ", python_log)
         self.assertFalse((self.base / ".disabled").exists())
         self.assertFalse((self.base / ".apply-pending").exists())
 
@@ -238,44 +267,19 @@ class StartupHookTest(unittest.TestCase):
         self.assertNotIn("closeByAppId", luna)
         self.assertNotIn("applicationManager/launch", luna)
 
-    def test_lingering_old_tvservice_pid_waits_then_sleeps_six(self):
-        write_text(self.proc / "4000" / "target", TARGET + "\n")
-        write_text(self.proc / "4000" / "linger", "2\n")
-        write_text(
-            self.proc / "4000" / "maps",
-            "00010000-01510000 r-xp 00000000 b3:35 1709 /mnt/lg/tvservice/lgapp/tvservice\n",
-        )
-        write_text(self.state / "tv_running", "tvservice start/running, process 4000\n")
+    def test_live_patch_failure_disables_and_unbinds_ui(self):
+        write_text(self.state / "ensure_fail", "1\n")
         result = self.run_hook()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.base / ".disabled").exists())
+        self.assertIn("disabled: tvservice live patch failed", self.log_messages())
         calls = self.calls()
-        self.assertNotIn("start-while-old-pid-alive", calls)
-        stop_index = calls.index("initctl stop tvservice DEBUG_STATUS=0")
-        start_index = calls.index("initctl start tvservice DEBUG_STATUS=0")
-        segment = calls[stop_index + 1:start_index]
-        self.assertIn("sleep 6", segment)
-        self.assertIn("sleep 1", segment[:segment.index("sleep 6")])
-        self.assertIn("applied", self.log_messages())
-
-    def test_stop_wait_counters_are_independent(self):
-        write_text(self.state / "status_running_polls", "19\n")
-        write_text(self.proc / "4000" / "target", TARGET + "\n")
-        write_text(self.proc / "4000" / "linger", "3\n")
-        write_text(
-            self.proc / "4000" / "maps",
-            "00010000-01510000 r-xp 00000000 b3:35 1709 /mnt/lg/tvservice/lgapp/tvservice\n",
+        self.assertEqual(
+            len([line for line in calls if line.startswith("mount --bind ")]), 6
         )
-        result = self.run_hook()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("applied", self.log_messages())
-        calls = self.calls()
-        self.assertNotIn("start-while-old-pid-alive", calls)
-        stop_index = calls.index("initctl stop tvservice DEBUG_STATUS=0")
-        start_index = calls.index("initctl start tvservice DEBUG_STATUS=0")
-        segment = calls[stop_index + 1:start_index]
-        self.assertEqual(calls.count("initctl status tvservice"), 20)
-        self.assertEqual(segment.count("sleep 1"), 21)
-        self.assertIn("sleep 6", segment)
+        self.assertEqual(len([line for line in calls if line.startswith("umount ")]), 6)
+        self.assertEqual(self.read(self.mountinfo), "")
+        self.assertNotIn("initctl stop tvservice DEBUG_STATUS=0", calls)
 
     def test_apply_pending_creates_disabled_marker(self):
         write_text(self.base / ".apply-pending", "2026-12-16 00:00:00\n")
