@@ -16,6 +16,7 @@ PTRACE_DETACH = 17
 PTRACE_SYSCALL = 24
 
 SYS_MMAP2 = 192
+SYS_MUNMAP = 91
 
 PROT_READ = 1
 PROT_WRITE = 2
@@ -102,12 +103,20 @@ def parse_manifest(raw):
                 raise ValueError("duplicate patch site 0x%x" % va)
             seen.add(va)
             sites.append((va, old, new))
-        elif parts[0] == b"call" and len(parts) == 3:
+        elif parts[0] == b"call" and len(parts) == 5:
             func = int(parts[1], 0)
             arg = int(parts[2], 0)
-            if func <= 0 or arg < 0 or arg > 0xffffffff:
+            undo_func = int(parts[3], 0)
+            undo_arg = int(parts[4], 0)
+            if func <= 0 or func > 0xffffffff or arg < 0 or arg > 0xffffffff:
                 raise ValueError("invalid call in patch manifest")
-            calls.append((func, arg))
+            if undo_func == 0 and undo_arg == 0:
+                undo = None
+            elif undo_func <= 0 or undo_func > 0xffffffff or undo_arg < 0 or undo_arg > 0xffffffff:
+                raise ValueError("invalid call in patch manifest")
+            else:
+                undo = (undo_func, undo_arg)
+            calls.append((func, arg, undo))
         else:
             raise ValueError("invalid patch manifest line")
     if cave is None or cave[0] <= 0 or cave[1] <= 0 or cave[2] <= 0:
@@ -376,6 +385,94 @@ def check_state(pid, target, cave_addr, cave, sites):
         return False
 
 
+def _error_text(exc):
+    text = str(exc)
+    if text:
+        return "%s: %s" % (type(exc).__name__, text)
+    return type(exc).__name__
+
+
+def _rollback_error(exc, failures):
+    if not failures:
+        return None
+    return RuntimeError(
+        "rollback failed: %s (original error: %s)"
+        % ("; ".join(failures), _error_text(exc))
+    )
+
+
+def _restore_site(pid, va, old):
+    write_mem(pid, va, old)
+    if read_mem(pid, va, len(old)) != old:
+        raise RuntimeError("site restore verify failed at 0x%x" % va)
+
+
+def _unmap_cave(pid, orig, svc, cave_addr, cave_len):
+    ret = call_syscall(pid, orig, svc, SYS_MUNMAP, [cave_addr, cave_len])
+    if ret != 0:
+        raise RuntimeError("munmap returned 0x%x" % (ret & 0xffffffff))
+    if ranges_overlap(pid, cave_addr, cave_addr + cave_len):
+        raise RuntimeError("cave is still mapped after munmap")
+
+
+def _apply_attached_undo(pid, orig, cave_addr, cave_len, action):
+    if action[0] == "restore":
+        _restore_site(pid, action[1], action[2])
+    elif action[0] == "unmap":
+        _unmap_cave(pid, orig, action[1], cave_addr, cave_len)
+    else:
+        raise RuntimeError("unexpected undo action %s" % action[0])
+
+
+def _rollback_attached(pid, orig, cave_addr, cave_len, undo):
+    errors = []
+    for action in reversed(undo):
+        if action[0] == "unmap" and errors:
+            errors.append("unmap skipped: cave left mapped after earlier rollback failure")
+            continue
+        try:
+            _apply_attached_undo(pid, orig, cave_addr, cave_len, action)
+        except BaseException as exc:
+            errors.append("%s: %s" % (action[0], _error_text(exc)))
+    return errors
+
+
+def _rollback_resumed(pid, cave_addr, cave_len, undo):
+    errors = []
+    pending = []
+    for action in reversed(undo):
+        if action[0] == "call":
+            try:
+                call_function(pid, action[1], action[2])
+            except BaseException as exc:
+                errors.append("undo call 0x%x: %s" % (action[1], _error_text(exc)))
+        else:
+            pending.append(action)
+    if pending:
+        try:
+            orig = attach(pid)
+        except BaseException as exc:
+            errors.append("reattach for rollback: %s" % _error_text(exc))
+            return errors
+        try:
+            for action in pending:
+                if action[0] == "unmap" and errors:
+                    errors.append(
+                        "unmap skipped: cave left mapped after earlier rollback failure"
+                    )
+                    continue
+                try:
+                    _apply_attached_undo(pid, orig, cave_addr, cave_len, action)
+                except BaseException as exc:
+                    errors.append("%s: %s" % (action[0], _error_text(exc)))
+        finally:
+            try:
+                detach(pid, orig)
+            except BaseException as exc:
+                errors.append("detach after rollback: %s" % _error_text(exc))
+    return errors
+
+
 def ensure_patch(pid, target, cave_addr, cave, sites, calls):
     if check_state(pid, target, cave_addr, cave, sites):
         print("already patched pid=%d" % pid)
@@ -383,6 +480,7 @@ def ensure_patch(pid, target, cave_addr, cave, sites, calls):
     if os.readlink("/proc/%d/exe" % pid) != target:
         raise RuntimeError("pid %d is not %s" % (pid, target))
     orig = attach(pid)
+    undo = []
     try:
         svc = find_svc_gadget(pid)
         if ranges_overlap(pid, cave_addr, cave_addr + len(cave)):
@@ -391,6 +489,7 @@ def ensure_patch(pid, target, cave_addr, cave, sites, calls):
             got = read_mem(pid, va, len(old))
             if got != old:
                 raise RuntimeError("unexpected bytes at 0x%x" % va)
+        undo.append(("unmap", svc))
         ret = call_syscall(
             pid,
             orig,
@@ -407,29 +506,45 @@ def ensure_patch(pid, target, cave_addr, cave, sites, calls):
         )
         if (ret & 0xffffffff) != cave_addr:
             raise RuntimeError("mmap2 returned 0x%x" % (ret & 0xffffffff))
-        written = []
+        write_mem(pid, cave_addr, cave)
+        if read_mem(pid, cave_addr, len(cave)) != cave:
+            raise RuntimeError("cave write verify failed")
+        for va, old, new in sites:
+            undo.append(("restore", va, old))
+            write_mem(pid, va, new)
+            if read_mem(pid, va, len(new)) != new:
+                raise RuntimeError("patch write verify failed at 0x%x" % va)
+    except BaseException as exc:
+        failures = _rollback_attached(pid, orig, cave_addr, len(cave), undo)
         try:
-            write_mem(pid, cave_addr, cave)
-            if read_mem(pid, cave_addr, len(cave)) != cave:
-                raise RuntimeError("cave write verify failed")
-            for va, old, new in sites:
-                write_mem(pid, va, new)
-                written.append((va, old))
-                if read_mem(pid, va, len(new)) != new:
-                    raise RuntimeError("patch write verify failed at 0x%x" % va)
-        except Exception:
-            for va, old in reversed(written):
-                try:
-                    write_mem(pid, va, old)
-                except Exception:
-                    pass
-            raise
-    finally:
+            detach(pid, orig)
+        except BaseException as detach_exc:
+            failures.append("detach after rollback: %s" % _error_text(detach_exc))
+        error = _rollback_error(exc, failures)
+        if error is not None:
+            raise error
+        raise
+    try:
         detach(pid, orig)
-    for func, arg in calls:
-        call_function(pid, func, arg)
-    if not check_state(pid, target, cave_addr, cave, sites):
-        raise RuntimeError("live patch did not verify after resume")
+    except BaseException as exc:
+        failures = _rollback_resumed(pid, cave_addr, len(cave), undo)
+        error = _rollback_error(exc, failures)
+        if error is not None:
+            raise error
+        raise
+    try:
+        for func, arg, undo_call in calls:
+            if undo_call is not None:
+                undo.append(("call", undo_call[0], undo_call[1]))
+            call_function(pid, func, arg)
+        if not check_state(pid, target, cave_addr, cave, sites):
+            raise RuntimeError("live patch did not verify after resume")
+    except BaseException as exc:
+        failures = _rollback_resumed(pid, cave_addr, len(cave), undo)
+        error = _rollback_error(exc, failures)
+        if error is not None:
+            raise error
+        raise
     print("patched pid=%d cave=0x%x" % (pid, cave_addr))
 
 

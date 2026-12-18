@@ -18,6 +18,7 @@ CAVE_OFFSET = 0x4C2A000
 CAVE_VADDR = 0x01510000
 CAVE_SIZE = 0x2000
 ENUM_REGISTER_FUNC = 0x74C35D
+ENUM_STOCK_TABLE_VADDR = 0x123C840
 REFRESH_OFFSET = 0x100
 REFRESH_FUNC = CAVE_VADDR + REFRESH_OFFSET + 1
 CAVE_CODE_BYTES = bytes.fromhex(
@@ -116,7 +117,7 @@ def patch_tvservice(stock):
     hdr = _load_asset("hgig_hdr.bin", HGIG_HDR_SHA256, 1632)
     hlg = _load_asset("hgig_hlg.bin", HGIG_HLG_SHA256, 1224)
 
-    enum_table_off = _va_to_offset(stock, 0x123C840)
+    enum_table_off = _va_to_offset(stock, ENUM_STOCK_TABLE_VADDR)
     orig_entries = stock[enum_table_off : enum_table_off + 1608]
     orig_sentinel = stock[enum_table_off + 1608 : enum_table_off + 1620]
     if orig_sentinel != b"\x00" * 12:
@@ -354,8 +355,14 @@ def patch_settings(stock_files):
 def render_patch_manifest():
     lines = [
         "cave|0x%x|0x%x|0x%x" % (CAVE_VADDR, CAVE_OFFSET, CAVE_SIZE),
-        "call|0x%x|0x%x" % (ENUM_REGISTER_FUNC, CAVE_VADDR + 0x1000),
-        "call|0x%x|0" % REFRESH_FUNC,
+        "call|0x%x|0x%x|0x%x|0x%x"
+        % (
+            ENUM_REGISTER_FUNC,
+            CAVE_VADDR + 0x1000,
+            ENUM_REGISTER_FUNC,
+            ENUM_STOCK_TABLE_VADDR,
+        ),
+        "call|0x%x|0|0|0" % REFRESH_FUNC,
     ]
     for va in sorted(PATCHES):
         old, new = PATCHES[va]
