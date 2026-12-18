@@ -267,21 +267,24 @@ class PatchManifestTest(unittest.TestCase):
         self.assertEqual(
             calls,
             [
-                (hgig_patch.ENUM_REGISTER_FUNC, hgig_patch.CAVE_VADDR + 0x1000),
-                (hgig_patch.REFRESH_FUNC, 0),
+                (hgig_patch.ENUM_REGISTER_FUNC, hgig_patch.CAVE_VADDR + 0x1000, (hgig_patch.ENUM_REGISTER_FUNC, 0x123C840)),
+                (hgig_patch.REFRESH_FUNC, 0, None),
             ],
         )
 
     def test_manifest_requires_a_valid_call(self):
         manifest = hgig_patch.render_patch_manifest().splitlines()
         without_call = [line for line in manifest if not line.startswith("call|")]
-        cases = {
-            "missing": "\n".join(without_call) + "\n",
-            "bad entry": "\n".join(without_call + ["call|0x74c35d"]) + "\n",
-            "bad address": "\n".join(without_call + ["call|0|0x1511000"]) + "\n",
-        }
-        for label, text in cases.items():
-            with self.subTest(label):
+        cases = (
+            "", "call|0x74c35d|0x1511000", "call|0|0x1511000|0|0",
+            "call|0x100000000|0x1511000|0|0", "call|0x74c35d|0x100000000|0|0",
+            "call|0x74c35d|0x1511000|0|0x123c840",
+            "call|0x74c35d|0x1511000|0x74c35d|0x100000000",
+            "call|0x74c35d|0x1511000|0x100000000|0x123c840",
+        )
+        for entry in cases:
+            text = "\n".join(without_call + ([entry] if entry else [])) + "\n"
+            with self.subTest(entry=entry):
                 with self.assertRaises(ValueError):
                     tvservice_inject.parse_manifest(text.encode("ascii"))
 
@@ -472,6 +475,143 @@ class AttachCleanupTest(unittest.TestCase):
                 ("kill", self.PID, self.SIGCONT),
             ],
         )
+
+
+class EnsurePatchRollbackTest(unittest.TestCase):
+    PID, SVC = 4242, 0x12345678
+    TARGET = "/mnt/lg/tvservice/lgapp/tvservice"
+    CAVE_ADDR, CAVE = 0x1510000, b"CAVE" * 4
+    SITE1, OLD1, NEW1 = 0x7CE2AC, b"OLD1", b"NEW1"
+    SITE2, OLD2, NEW2 = 0x7DCFEC, b"OLD2", b"NEW2"
+    SITE_MAP = (0x7CE000, 0x7DD000, "r-xp", TARGET)
+    ENUM, STOCK, REFRESH = 0x74C35D, 0x123C840, 0x1510101
+
+    def setUp(self):
+        self.mem = {}
+        self.put(self.SITE1, self.OLD1)
+        self.put(self.SITE2, self.OLD2)
+        self.maps_list, self.syscalls, self.calls_made = [self.SITE_MAP], [], []
+        self.fail_calls, self.write_hook = set(), None
+        self.attaches = self.detaches = self.detach_failures = 0
+        self.sites = [(self.SITE1, self.OLD1, self.NEW1), (self.SITE2, self.OLD2, self.NEW2)]
+        self.calls = [(self.ENUM, self.CAVE_ADDR + 0x1000, (self.ENUM, self.STOCK)), (self.REFRESH, 0, None)]
+
+    def run_patch(self):
+        return tvservice_inject.ensure_patch(self.PID, self.TARGET, self.CAVE_ADDR, self.CAVE, self.sites, self.calls)
+
+    def put(self, addr, data):
+        self.mem.update(zip(range(addr, addr + len(data)), bytearray(data)))
+
+    def read_mem(self, pid, addr, size):
+        return bytes(self.mem.get(addr + offset, 0) for offset in range(size))
+
+    def write_mem(self, pid, addr, data):
+        data = bytes(data)
+        if self.write_hook:
+            self.write_hook(addr, data)
+        self.put(addr, data)
+
+    def maps(self, pid): return list(self.maps_list)
+
+    def attach(self, pid):
+        self.attaches += 1
+        return self.attaches
+
+    def detach(self, pid, orig):
+        self.detaches += 1
+        if self.detach_failures:
+            self.detach_failures -= 1
+            raise OSError("detach failed")
+
+    def call_syscall(self, pid, orig, svc, nr, args):
+        addr, size = args[0], args[1]
+        if nr == tvservice_inject.SYS_MMAP2:
+            self.maps_list.append((addr, addr + size, "rwxp", ""))
+            self.syscalls.append(("mmap", addr))
+            return addr
+        if nr == tvservice_inject.SYS_MUNMAP:
+            self.maps_list = [m for m in self.maps_list if not (m[0] <= addr and m[1] >= addr + size)]
+            self.syscalls.append(("munmap", addr))
+            return 0
+        raise AssertionError("unexpected syscall %d" % nr)
+
+    def call_function(self, pid, func, arg):
+        self.calls_made.append((func, arg))
+        if (func, arg) in self.fail_calls:
+            raise RuntimeError("call failed at 0x%x" % func)
+
+    @contextlib.contextmanager
+    def fake_process(self):
+        with mock.patch.multiple(
+            tvservice_inject, attach=self.attach, detach=self.detach,
+            find_svc_gadget=lambda pid: self.SVC, call_syscall=self.call_syscall,
+            read_mem=self.read_mem, write_mem=self.write_mem, maps=self.maps,
+            call_function=self.call_function,
+        ), mock.patch.object(tvservice_inject.os, "readlink", return_value=self.TARGET):
+            yield
+
+    def cave_mapped(self):
+        return any(m[0] <= self.CAVE_ADDR and m[1] >= self.CAVE_ADDR + len(self.CAVE) for m in self.maps_list)
+
+    def test_partial_site_write_rolls_back_site_and_cave(self):
+        def partial(addr, data):
+            if addr == self.SITE1 and data == self.NEW1:
+                self.put(addr, data[:2])
+                raise OSError("short write")
+
+        self.write_hook = partial
+        with self.fake_process(), self.assertRaises(OSError):
+            self.run_patch()
+        self.assertEqual(
+            (self.read_mem(self.PID, self.SITE1, 4), self.read_mem(self.PID, self.SITE2, 4)),
+            (self.OLD1, self.OLD2),
+        )
+        self.assertEqual((self.cave_mapped(), self.calls_made, self.syscalls), (False, [], [("mmap", self.CAVE_ADDR), ("munmap", self.CAVE_ADDR)]))
+
+    def test_call_failure_undoes_enum_call_and_restores_memory(self):
+        self.fail_calls.add((self.REFRESH, 0))
+        with self.fake_process(), self.assertRaises(RuntimeError) as caught:
+            self.run_patch()
+        self.assertEqual(str(caught.exception), "call failed at 0x%x" % self.REFRESH)
+        self.assertEqual(self.calls_made, [(self.ENUM, self.CAVE_ADDR + 0x1000), (self.REFRESH, 0), (self.ENUM, self.STOCK)])
+        self.assertEqual(
+            (self.read_mem(self.PID, self.SITE1, 4), self.read_mem(self.PID, self.SITE2, 4)),
+            (self.OLD1, self.OLD2),
+        )
+        self.assertEqual((self.cave_mapped(), self.attaches, self.detaches), (False, 2, 2))
+
+    def test_rollback_restore_failure_is_reported(self):
+        def fail_restore(addr, data):
+            if addr == self.SITE2 and data == self.NEW2:
+                self.put(addr, data[:2])
+                raise OSError("site write failed")
+            if addr == self.SITE1 and data == self.OLD1:
+                raise OSError("restore failed")
+
+        self.write_hook = fail_restore
+        self.detach_failures = 1
+        with self.fake_process(), self.assertRaises(RuntimeError) as caught:
+            self.run_patch()
+        message = str(caught.exception)
+        for text in ("rollback failed", "restore failed", "site write failed", "detach after rollback", "cave left mapped"):
+            self.assertIn(text, message)
+        self.assertEqual(
+            (self.read_mem(self.PID, self.SITE1, 4), self.read_mem(self.PID, self.SITE2, 4)),
+            (self.NEW1, self.OLD2),
+        )
+        self.assertEqual((self.cave_mapped(), ("munmap", self.CAVE_ADDR) in self.syscalls), (True, False))
+
+    def test_detach_failure_after_patch_rolls_back_memory(self):
+        self.detach_failures = 1
+        with self.fake_process(), self.assertRaises(OSError) as caught:
+            self.run_patch()
+        self.assertEqual(str(caught.exception), "detach failed")
+        self.assertEqual(
+            (self.read_mem(self.PID, self.SITE1, 4), self.read_mem(self.PID, self.SITE2, 4)),
+            (self.OLD1, self.OLD2),
+        )
+        self.assertFalse(self.cave_mapped())
+        self.assertEqual((self.calls_made, self.attaches, self.detaches), ([], 2, 2))
 
 
 if __name__ == "__main__":

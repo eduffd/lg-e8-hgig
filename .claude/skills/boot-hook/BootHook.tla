@@ -115,23 +115,12 @@ PatchStep ==
        THEN /\ pc' = "restart_settings"
             /\ UNCHANGED <<pending, disabled, mounted, tvstate, tvok, ui_index,
                            active_apply, interrupted, result>>
-       ELSE IF tvstate = "partial"
-       THEN /\ pc' = "unbind_ui"
-            /\ ui_index' = 1
-            /\ UNCHANGED <<pending, disabled, mounted, tvstate, tvok, active_apply,
-                           interrupted, result>>
        ELSE /\ \/ /\ tvstate' = "live"
                      /\ tvok' = TRUE
                      /\ pc' = "restart_settings"
                      /\ UNCHANGED <<pending, disabled, mounted, ui_index,
                                     active_apply, interrupted, result>>
                   \/ /\ tvstate' = "none"
-                     /\ tvok' = TRUE
-                     /\ pc' = "unbind_ui"
-                     /\ ui_index' = 1
-                     /\ UNCHANGED <<pending, disabled, mounted, active_apply,
-                                    interrupted, result>>
-                  \/ /\ tvstate' = "partial"
                      /\ tvok' = TRUE
                      /\ pc' = "unbind_ui"
                      /\ ui_index' = 1
