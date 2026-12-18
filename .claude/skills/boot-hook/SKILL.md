@@ -37,7 +37,7 @@ Read the result with the pstack `/statechart` skill. Copy `BootHook.tla` and `Bo
 
 ## Coverage record
 
-Sync commit: `fce72def88dc92b454800947cf49b419569a6f33`.
+Sync commit: `a7099d0bf64234901ed69fd601a7ec669174350d`.
 
 | Model action or definition | Code it describes |
 | --- | --- |
@@ -47,7 +47,7 @@ Sync commit: `fce72def88dc92b454800947cf49b419569a6f33`.
 | `MarkPending` from `pc="validate"` | `startup.sh:223-254`: manifest existence/reload, required-file checks, `chmod`, TVservice SHA-256 check (assumed to pass), then `$PENDING` write and `sync`. |
 | `CaptureFg` | `startup.sh:256-257`: capture the original foreground app. |
 | `BindStep`, `BindFinished` | `startup.sh:92-100`, `148-154`, `259-262`: `bind_file` loop over the six `ui` manifest entries, including an existing-bound skip and a failed bind calling `finish_disabled`, which unbinds them. |
-| `PatchStep` | `startup.sh:264-269` and `tvservice_inject.py`: `ensure_patch` at `366-420`, `stop_process` at `272-279`, `attach` at `282-298`, `call_function` at `311-347`. Outcomes map to the failure classes listed under assumptions. |
+| `PatchStep` | `startup.sh:264-269` and `tvservice_inject.py`: `ensure_patch` at `379-433`, `stop_process` at `272-286`, `attach` at `289-311`, `call_function` at `324-360`. Outcomes map to the failure classes listed under assumptions. |
 | `RestartSettings` | `startup.sh:271-273`: `initctl restart SettingsService` and its `luna_until` wait. |
 | `RestartSam` | `startup.sh:275-277`: `initctl restart sam` and its `luna_until` wait. |
 | `RestoreAndSleep` | `startup.sh:279-282`: `restore_foreground` and `sleep 2`. |
@@ -65,30 +65,24 @@ Sync commit: `fce72def88dc92b454800947cf49b419569a6f33`.
 - Manifest and installed files are valid: the model assumes the manifest has one `tvservice` and six unique `ui` entries, required files exist, and the tvservice SHA-256 check passes. Invalid-manifest, missing-file, and hash-mismatch exit branches are not modeled; they exit before writing `.apply-pending` and before changing mounts or the patch.
 - `tvservice` starts before the hook and is not restarted or killed by another actor; only the modeled reboot resets it.
 - `patch_check`/`check_state` is represented by `tvstate="live"`. `active_complete` treats all six mounted files plus a live patch state as active.
-- `tvservice_inject.py` is abstracted to observable outcomes of `ensure_patch`: success (`tvstate="live"`, `tvok=TRUE`), clean failure (`"none"`, `TRUE`), partial failure (`"partial"`, `TRUE`), and stopped failure (`"none"`, `FALSE`). The ptrace, mmap, memory-write, and call internals are not modeled.
+- `tvservice_inject.py` is abstracted to observable outcomes of `ensure_patch`: success (`tvstate="live"`, `tvok=TRUE`), clean failure (`"none"`, `TRUE`), and partial failure (`"partial"`, `TRUE`). Exceptions and interrupts after `SIGSTOP` detach if attached and send `SIGCONT`, so tvservice stays responsive. The ptrace, mmap, memory-write, and call internals are not modeled.
 - Bind mounts succeed or fail atomically; `umount` is assumed to succeed when called. The code ignores an `umount` failure in `unbind_file`, which could leave a mount active; that case is not modeled.
 - Log rotation, `luna_until` retries and liveness, foreground restoration logic, and wall-clock sleeps are omitted except as places where a crash can occur.
 - File writes are treated as durable once the modeled command completes. A power loss between a file write and its `sync` is not distinguished.
 
-The model has no size bound; TLC explores all reachable states. The current model reaches 781 distinct states in under a second.
+The model has no size bound; TLC explores all reachable states. The current model reaches 619 distinct states in under a second.
 
 ## Baseline findings at the sync commit
 
-At `fce72def88dc92b454800947cf49b419569a6f33`, `DisabledFinality` and `InterruptedNoReapply` hold. `ExitAllOrNothing`, `TvserviceResponsiveOnExit`, and `NoPartialPatchOnExit` fail. Running `check.py` exits 12 and reports `ExitAllOrNothing` first (937 states generated, 515 distinct states found). `/statechart` gives shortest paths of 24 steps for each of the three failing invariants. Issue #11 is fixed: `finish_disabled` writes and syncs `.disabled` before removing `.apply-pending`.
+At `a7099d0bf64234901ed69fd601a7ec669174350d`, `DisabledFinality`, `InterruptedNoReapply`, and `TvserviceResponsiveOnExit` hold. `ExitAllOrNothing` and `NoPartialPatchOnExit` fail. Running `check.py` exits 12 and reports `ExitAllOrNothing` first (820 states generated, 443 distinct states found). `/statechart` gives shortest paths of 24 steps for each of the two failing invariants. Issue #12 is fixed. `stop_process` and `attach` detach if attached and send `SIGCONT` on exceptions and interrupts after `SIGSTOP`.
 
-### 1. `TvserviceResponsiveOnExit`: a failed attach leaves tvservice stopped
-
-Shortest path in code terms: after all UI files are bound, `python2 tvservice_inject.py ensure` fails inside `attach`. `startup.sh:265-268` calls `finish_disabled`, which unbinds the UI files and disables the hook, leaving tvservice stopped.
-
-Root cause: `stop_process` (`tvservice_inject.py:272-279`) sends `SIGSTOP` before its timeout check. `attach` (`tvservice_inject.py:282-298`) calls `stop_process` and `ptrace(PTRACE_ATTACH)` at lines 283-284 outside its cleanup `try`. `ensure_patch` calls `attach` at line 372 before its `try/finally` detach at lines 373 and 414-415. A `stop_process` timeout or a `PTRACE_ATTACH` failure raises with no `SIGCONT`. Tracked in issue #12.
-
-### 2. `NoPartialPatchOnExit` and `ExitAllOrNothing`: a failed live patch leaves tvservice partly patched
+### 1. `NoPartialPatchOnExit` and `ExitAllOrNothing`: a failed live patch leaves tvservice partly patched
 
 Shortest path in code terms: after all UI files are bound, `ensure_patch` maps the cave and patches the four sites, then a `call_function` call raises. `startup.sh:265-268` calls `finish_disabled`, which unbinds the UI files and disables the hook, but the cave mapping and new site bytes remain in tvservice memory. The same partial state breaks `ExitAllOrNothing` because the settings mounts are gone while tvservice is neither stock nor live-patched.
 
-Root cause: in `tvservice_inject.py:397-415`, `write_mem` at line 403 can partially write and raise before `written.append` at line 404, and rollback at lines 407-413 swallows restore failures. The anonymous cave mapping from lines 381-396 is never unmapped on failure, and `ranges_overlap` at lines 375-376 blocks a later attempt in the same process. The calls loop at lines 416-417 and the final `check_state` at line 418 run outside the rollback `try`, so a call or verification failure leaves the cave and sites patched. Tracked in issue #13.
+Root cause: in `tvservice_inject.py:410-426`, `write_mem` at line 416 can partially write and raise before `written.append` at line 417, and rollback at lines 420-426 swallows restore failures. The anonymous cave mapping from lines 394-409 is never unmapped on failure, and `ranges_overlap` at lines 388-389 blocks a later attempt in the same process. The calls loop at lines 429-430 and the final `check_state` at line 431 run outside the rollback `try`, so a call or verification failure leaves the cave and sites patched. Tracked in issue #13.
 
-Findings 1 and 2 have direct failure paths with no crash or rerun.
+Finding 1 has a direct failure path with no crash or rerun.
 
 ## Tell a model error from a code finding
 
@@ -101,7 +95,7 @@ Findings 1 and 2 have direct failure paths with no crash or rerun.
 Check drift against the sync commit:
 
 ```sh
-git diff fce72def88dc92b454800947cf49b419569a6f33 -- startup.sh tvservice_inject.py tv_model.py e8_hgig.py
+git diff a7099d0bf64234901ed69fd601a7ec669174350d -- startup.sh tvservice_inject.py tv_model.py e8_hgig.py
 ```
 
 If the diff is empty, the model still describes the covered code. If it is not empty, and you are not updating the model as part of this change, use the pstack `/maintain-formal-verification-skill` skill to bring the verification back in line before relying on it. When updating it yourself:
