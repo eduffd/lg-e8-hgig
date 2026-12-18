@@ -25,6 +25,7 @@ rotate_log() {
 }
 
 finish_disabled() {
+    unbind_ui
     rm -f "$PENDING"
     : > "$DISABLED"
     sync
@@ -256,14 +257,12 @@ log "foreground=$original_fg"
 
 log "binding settings files"
 if ! bind_ui; then
-    unbind_ui
     finish_disabled "UI bind mount failed"
 fi
 
 log "patching tvservice"
 if ! patch_out=$(python2 "$INJECT" ensure "$BIN" "$TARGET" "$PATCH" 2>&1); then
     log "tvservice live patch failed: $patch_out"
-    unbind_ui
     finish_disabled "tvservice live patch failed"
 fi
 log "$patch_out"
@@ -282,7 +281,6 @@ restore_foreground "$original_fg"
 sleep 2
 if ! patch_check; then
     log "tvservice patch not active"
-    unbind_ui
     finish_disabled "tvservice patch did not stay active"
 fi
 
