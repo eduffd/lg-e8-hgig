@@ -351,7 +351,7 @@ class AttachCleanupTest(unittest.TestCase):
 
     @contextlib.contextmanager
     def stubbed_attach(self, stopped, ptrace_failure=None, stop_signal=None,
-                       stopped_error=None, wait_error=None):
+                       stopped_error=None, wait_error=None, detach_error=None):
         events = []
         clock = self.FakeClock()
 
@@ -362,6 +362,8 @@ class AttachCleanupTest(unittest.TestCase):
             events.append(("ptrace", req, tid))
             if req == tvservice_inject.PTRACE_ATTACH and ptrace_failure is not None:
                 raise ptrace_failure
+            if req == tvservice_inject.PTRACE_DETACH and detach_error is not None:
+                raise detach_error
             return 0
 
         def all_tasks_stopped(pid):
@@ -410,6 +412,12 @@ class AttachCleanupTest(unittest.TestCase):
                 [stop, attach, detach, resume],
             ),
             (
+                "detach interrupt",
+                {"stopped": True, "stop_signal": 5, "detach_error": KeyboardInterrupt()},
+                RuntimeError,
+                [stop, attach, detach, resume],
+            ),
+            (
                 "unexpected attach stop",
                 {"stopped": True, "stop_signal": 5},
                 RuntimeError,
@@ -418,10 +426,14 @@ class AttachCleanupTest(unittest.TestCase):
         )
         for label, kwargs, error, expected in cases:
             with self.subTest(label):
+                caught = None
                 with self.stubbed_attach(**kwargs) as events:
-                    with self.assertRaises(error):
+                    try:
                         tvservice_inject.attach(self.PID)
+                    except BaseException as exc:
+                        caught = exc
                 self.assertEqual(events, expected)
+                self.assertIsInstance(caught, error)
 
     def test_successful_attach_sends_no_resume(self):
         with self.stubbed_attach(stopped=True, stop_signal=self.SIGSTOP) as events:
