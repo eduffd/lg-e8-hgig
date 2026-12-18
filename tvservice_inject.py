@@ -271,30 +271,43 @@ def all_tasks_stopped(pid):
 
 def stop_process(pid):
     os.kill(pid, signal.SIGSTOP)
-    deadline = time.time() + 3.0
-    while time.time() < deadline:
-        if all_tasks_stopped(pid):
-            return
-        time.sleep(0.02)
-    raise RuntimeError("process did not stop")
+    try:
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            if all_tasks_stopped(pid):
+                return
+            time.sleep(0.02)
+        raise RuntimeError("process did not stop")
+    except BaseException:
+        try:
+            os.kill(pid, signal.SIGCONT)
+        except OSError:
+            pass
+        raise
 
 
 def attach(pid):
     stop_process(pid)
-    ptrace(PTRACE_ATTACH, pid)
+    attached = False
     try:
+        ptrace(PTRACE_ATTACH, pid)
+        attached = True
         sig = wait_stop(pid)
         if sig != signal.SIGSTOP:
             raise RuntimeError("unexpected attach stop %d" % sig)
         orig = UserRegs()
         ptrace(PTRACE_GETREGS, pid, 0, orig)
         return orig
-    except Exception:
+    except BaseException:
+        if attached:
+            try:
+                ptrace(PTRACE_DETACH, pid, 0, 0)
+            except Exception:
+                pass
         try:
-            ptrace(PTRACE_DETACH, pid, 0, 0)
-        except Exception:
+            os.kill(pid, signal.SIGCONT)
+        except OSError:
             pass
-        os.kill(pid, signal.SIGCONT)
         raise
 
 

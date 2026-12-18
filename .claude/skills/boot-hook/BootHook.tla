@@ -137,12 +137,6 @@ PatchStep ==
                      /\ ui_index' = 1
                      /\ UNCHANGED <<pending, disabled, mounted, active_apply,
                                     interrupted, result>>
-                  \/ /\ tvstate' = "none"
-                     /\ tvok' = FALSE
-                     /\ pc' = "unbind_ui"
-                     /\ ui_index' = 1
-                     /\ UNCHANGED <<pending, disabled, mounted, active_apply,
-                                    interrupted, result>>
 
 RestartSettings ==
     /\ pc = "restart_settings"
