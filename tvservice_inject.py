@@ -337,8 +337,9 @@ def call_function(pid, func, arg):
         sig = wait_stop(pid)
         if sig != signal.SIGSTOP:
             raise RuntimeError("unexpected attach stop %d" % sig)
-        orig = UserRegs()
-        ptrace(PTRACE_GETREGS, pid, 0, orig)
+        saved = UserRegs()
+        ptrace(PTRACE_GETREGS, pid, 0, saved)
+        orig = saved
         regs = UserRegs()
         ctypes.memmove(ctypes.byref(regs), ctypes.byref(orig), ctypes.sizeof(UserRegs))
         regs.uregs[0] = arg & 0xffffffff
