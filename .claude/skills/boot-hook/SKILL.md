@@ -37,7 +37,7 @@ Read the result with the pstack `/statechart` skill. Copy `BootHook.tla` and `Bo
 
 ## Coverage record
 
-Sync commit: `a7099d0bf64234901ed69fd601a7ec669174350d`.
+Sync commit: `c5605b84b02fca2cb4f45f361c1f94490b126bac`.
 
 | Model action or definition | Code it describes |
 | --- | --- |
@@ -74,7 +74,7 @@ The model has no size bound; TLC explores all reachable states. The current mode
 
 ## Baseline findings at the sync commit
 
-At `a7099d0bf64234901ed69fd601a7ec669174350d`, `DisabledFinality`, `InterruptedNoReapply`, and `TvserviceResponsiveOnExit` hold. `ExitAllOrNothing` and `NoPartialPatchOnExit` fail. Running `check.py` exits 12 and reports `ExitAllOrNothing` first (820 states generated, 443 distinct states found). `/statechart` gives shortest paths of 24 steps for each of the two failing invariants. Issue #12 is fixed. `stop_process` and `attach` detach if attached and send `SIGCONT` on exceptions and interrupts after `SIGSTOP`.
+At `c5605b84b02fca2cb4f45f361c1f94490b126bac`, `DisabledFinality`, `InterruptedNoReapply`, and `TvserviceResponsiveOnExit` hold. `ExitAllOrNothing` and `NoPartialPatchOnExit` fail. Running `check.py` exits 12 and reports `ExitAllOrNothing` first (820 states generated, 443 distinct states found). `/statechart` gives shortest paths of 24 steps for each of the two failing invariants. Issue #12 is fixed. `stop_process` and `attach` detach if attached and send `SIGCONT` on exceptions and interrupts after `SIGSTOP`.
 
 ### 1. `NoPartialPatchOnExit` and `ExitAllOrNothing`: a failed live patch leaves tvservice partly patched
 
@@ -95,7 +95,7 @@ Finding 1 has a direct failure path with no crash or rerun.
 Check drift against the sync commit:
 
 ```sh
-git diff a7099d0bf64234901ed69fd601a7ec669174350d -- startup.sh tvservice_inject.py tv_model.py e8_hgig.py
+git diff c5605b84b02fca2cb4f45f361c1f94490b126bac -- startup.sh tvservice_inject.py tv_model.py e8_hgig.py
 ```
 
 If the diff is empty, the model still describes the covered code. If it is not empty, and you are not updating the model as part of this change, use the pstack `/maintain-formal-verification-skill` skill to bring the verification back in line before relying on it. When updating it yourself:
