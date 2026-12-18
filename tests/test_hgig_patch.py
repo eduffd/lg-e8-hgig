@@ -1,3 +1,4 @@
+import contextlib
 import hashlib
 import json
 import pathlib
@@ -331,6 +332,134 @@ class StockRejectionTest(unittest.TestCase):
                     with self.assertRaises(ValueError) as caught:
                         hgig_patch.patch_settings(stock)
                 self.assertEqual(str(caught.exception), f"unsupported stock file: {name}")
+
+
+class AttachCleanupTest(unittest.TestCase):
+    PID = 4242
+    SIGSTOP = 19
+    SIGCONT = 18
+
+    class FakeClock:
+        def __init__(self):
+            self.now = 0.0
+
+        def time(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+
+    @contextlib.contextmanager
+    def stubbed_attach(self, stopped, ptrace_failure=None, stop_signal=None,
+                       stopped_error=None, wait_error=None):
+        events = []
+        clock = self.FakeClock()
+
+        def kill(pid, sig):
+            events.append(("kill", pid, sig))
+
+        def ptrace(req, tid, addr=0, data=0):
+            events.append(("ptrace", req, tid))
+            if req == tvservice_inject.PTRACE_ATTACH and ptrace_failure is not None:
+                raise ptrace_failure
+            return 0
+
+        def all_tasks_stopped(pid):
+            if stopped_error is not None:
+                raise stopped_error
+            return stopped
+
+        def wait_stop(pid):
+            if wait_error is not None:
+                raise wait_error
+            return stop_signal
+
+        signal_stub = mock.Mock(SIGSTOP=self.SIGSTOP, SIGCONT=self.SIGCONT)
+        with mock.patch.object(tvservice_inject, "signal", signal_stub), \
+                mock.patch.object(tvservice_inject.os, "kill", side_effect=kill), \
+                mock.patch.object(tvservice_inject, "time", clock), \
+                mock.patch.object(tvservice_inject, "all_tasks_stopped",
+                                  side_effect=all_tasks_stopped), \
+                mock.patch.object(tvservice_inject, "wait_stop", side_effect=wait_stop), \
+                mock.patch.object(tvservice_inject, "ptrace", side_effect=ptrace):
+            yield events
+
+    def test_attach_failures_resume_after_sigstop(self):
+        stop = ("kill", self.PID, self.SIGSTOP)
+        resume = ("kill", self.PID, self.SIGCONT)
+        attach = ("ptrace", tvservice_inject.PTRACE_ATTACH, self.PID)
+        detach = ("ptrace", tvservice_inject.PTRACE_DETACH, self.PID)
+        cases = (
+            ("stop timeout", {"stopped": False}, RuntimeError, [stop, resume]),
+            (
+                "stop interrupt",
+                {"stopped": False, "stopped_error": KeyboardInterrupt()},
+                KeyboardInterrupt,
+                [stop, resume],
+            ),
+            (
+                "attach failure",
+                {"stopped": True, "ptrace_failure": OSError(1, "ptrace attach failed")},
+                OSError,
+                [stop, attach, resume],
+            ),
+            (
+                "attach interrupt",
+                {"stopped": True, "wait_error": KeyboardInterrupt()},
+                KeyboardInterrupt,
+                [stop, attach, detach, resume],
+            ),
+            (
+                "unexpected attach stop",
+                {"stopped": True, "stop_signal": 5},
+                RuntimeError,
+                [stop, attach, detach, resume],
+            ),
+        )
+        for label, kwargs, error, expected in cases:
+            with self.subTest(label):
+                with self.stubbed_attach(**kwargs) as events:
+                    with self.assertRaises(error):
+                        tvservice_inject.attach(self.PID)
+                self.assertEqual(events, expected)
+
+    def test_successful_attach_sends_no_resume(self):
+        with self.stubbed_attach(stopped=True, stop_signal=self.SIGSTOP) as events:
+            orig = tvservice_inject.attach(self.PID)
+
+        self.assertIsInstance(orig, tvservice_inject.UserRegs)
+        self.assertEqual(
+            events,
+            [
+                ("kill", self.PID, self.SIGSTOP),
+                ("ptrace", tvservice_inject.PTRACE_ATTACH, self.PID),
+                ("ptrace", tvservice_inject.PTRACE_GETREGS, self.PID),
+            ],
+        )
+
+    def test_ensure_patch_failure_after_attach_detaches_then_resumes(self):
+        target = "/mnt/lg/tvservice/lgapp/tvservice"
+        with self.stubbed_attach(stopped=True, stop_signal=self.SIGSTOP) as events:
+            with mock.patch.object(tvservice_inject, "check_state", return_value=False), \
+                    mock.patch.object(tvservice_inject.os, "readlink", return_value=target), \
+                    mock.patch.object(tvservice_inject, "find_svc_gadget",
+                                      side_effect=RuntimeError("no gadget")):
+                with self.assertRaises(RuntimeError):
+                    tvservice_inject.ensure_patch(
+                        self.PID, target, 0x1510000, b"\x00" * 4, [], []
+                    )
+
+        self.assertEqual(
+            events,
+            [
+                ("kill", self.PID, self.SIGSTOP),
+                ("ptrace", tvservice_inject.PTRACE_ATTACH, self.PID),
+                ("ptrace", tvservice_inject.PTRACE_GETREGS, self.PID),
+                ("ptrace", tvservice_inject.PTRACE_SETREGS, self.PID),
+                ("ptrace", tvservice_inject.PTRACE_DETACH, self.PID),
+                ("kill", self.PID, self.SIGCONT),
+            ],
+        )
 
 
 if __name__ == "__main__":
