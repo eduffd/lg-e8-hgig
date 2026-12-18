@@ -283,12 +283,19 @@ class StartupHookTest(unittest.TestCase):
 
     def test_apply_pending_creates_disabled_marker(self):
         write_text(self.base / ".apply-pending", "2026-12-16 00:00:00\n")
+        ui = tm.UI_ARTIFACTS[0]
+        write_text(
+            self.mountinfo,
+            "1 1 0:1 %s %s rw - ext4 ext4 rw\n"
+            % (sh_path(self.base / ui.source), ui.destination),
+        )
         result = self.run_hook()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.base / ".disabled").exists())
         self.assertFalse((self.base / ".apply-pending").exists())
         self.assertIn("disabled: previous boot did not finish", self.log_messages())
-        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.read(self.mountinfo), "")
+        self.assertEqual(self.calls(), ["umount " + ui.destination])
 
     def test_missing_manifest_logs_and_exits_safely(self):
         (self.base / tm.MANIFEST_NAME).unlink()
