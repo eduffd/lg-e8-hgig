@@ -281,7 +281,7 @@ def stop_process(pid):
     except BaseException:
         try:
             os.kill(pid, signal.SIGCONT)
-        except OSError:
+        except BaseException:
             pass
         raise
 
@@ -302,11 +302,11 @@ def attach(pid):
         if attached:
             try:
                 ptrace(PTRACE_DETACH, pid, 0, 0)
-            except Exception:
+            except BaseException:
                 pass
         try:
             os.kill(pid, signal.SIGCONT)
-        except OSError:
+        except BaseException:
             pass
         raise
 
