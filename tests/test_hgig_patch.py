@@ -477,6 +477,81 @@ class AttachCleanupTest(unittest.TestCase):
         )
 
 
+class CallFunctionRestoreTest(unittest.TestCase):
+    PID = 4242
+    FUNC = 0x74C35D
+    ARG = 0x1511000
+    SIGSTOP, SIGSEGV, SIGBUS = 19, 11, 7
+
+    @contextlib.contextmanager
+    def stubbed_call(self, initial, fail_getregs_on=()):
+        requests, restore_regs = [], []
+        getregs_count = [0]
+        wait_signals = [self.SIGSTOP, self.SIGSEGV]
+
+        def ptrace(req, tid, addr=0, data=0):
+            requests.append(req)
+            if req == tvservice_inject.PTRACE_GETREGS:
+                getregs_count[0] += 1
+                if getregs_count[0] in fail_getregs_on:
+                    raise OSError(5, "Input/output error")
+                for index, value in enumerate(initial):
+                    data.uregs[index] = value
+            elif req == tvservice_inject.PTRACE_SETREGS:
+                restore_regs.append([int(value) for value in data.uregs])
+            return 0
+
+        def wait_stop(pid):
+            return wait_signals.pop(0)
+
+        signal_stub = mock.Mock(SIGSTOP=self.SIGSTOP, SIGSEGV=self.SIGSEGV, SIGBUS=self.SIGBUS)
+        with mock.patch.object(tvservice_inject, "signal", signal_stub), \
+                mock.patch.object(tvservice_inject, "wait_stop", side_effect=wait_stop), \
+                mock.patch.object(tvservice_inject, "ptrace", side_effect=ptrace):
+            yield requests, restore_regs
+
+    def test_getregs_failure_detaches_without_setregs(self):
+        with self.stubbed_call(
+            initial=[0] * 18, fail_getregs_on=(1,)
+        ) as (requests, restore_regs):
+            with self.assertRaises(OSError) as caught:
+                tvservice_inject.call_function(self.PID, self.FUNC, self.ARG)
+
+        self.assertEqual(caught.exception.errno, 5)
+        self.assertEqual(
+            requests,
+            [
+                tvservice_inject.PTRACE_ATTACH,
+                tvservice_inject.PTRACE_GETREGS,
+                tvservice_inject.PTRACE_DETACH,
+            ],
+        )
+        self.assertEqual(restore_regs, [])
+
+    def test_later_failure_restores_original_registers_then_detaches(self):
+        initial = [0x100 + index for index in range(18)]
+        with self.stubbed_call(
+            initial=initial, fail_getregs_on=(2,)
+        ) as (requests, restore_regs):
+            with self.assertRaises(OSError) as caught:
+                tvservice_inject.call_function(self.PID, self.FUNC, self.ARG)
+
+        self.assertEqual(caught.exception.errno, 5)
+        self.assertEqual(
+            requests,
+            [
+                tvservice_inject.PTRACE_ATTACH,
+                tvservice_inject.PTRACE_GETREGS,
+                tvservice_inject.PTRACE_SETREGS,
+                tvservice_inject.PTRACE_CONT,
+                tvservice_inject.PTRACE_GETREGS,
+                tvservice_inject.PTRACE_SETREGS,
+                tvservice_inject.PTRACE_DETACH,
+            ],
+        )
+        self.assertEqual(restore_regs[-1], initial)
+
+
 class EnsurePatchRollbackTest(unittest.TestCase):
     PID, SVC = 4242, 0x12345678
     TARGET = "/mnt/lg/tvservice/lgapp/tvservice"
