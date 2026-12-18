@@ -174,6 +174,19 @@ sleep() {
   printf 'sleep %s\n' "$1" >> "${FAKE_STATE:?}/calls.log"
   wait
 }
+
+rm() {
+  state=${FAKE_STATE:?}
+  case "$*" in
+    *".apply-pending"*)
+      if [ -f "$state/crash_on_rm_pending" ]; then
+        command rm "$@"
+        exit 137
+      fi
+      ;;
+  esac
+  command rm "$@"
+}
 """
 
 
@@ -296,6 +309,18 @@ class StartupHookTest(unittest.TestCase):
         self.assertIn("disabled: previous boot did not finish", self.log_messages())
         self.assertEqual(self.read(self.mountinfo), "")
         self.assertEqual(self.calls(), ["umount " + ui.destination])
+
+    def test_crash_removing_pending_keeps_hook_disabled(self):
+        write_text(self.base / ".apply-pending", "2026-12-16 00:00:00\n")
+        write_text(self.state / "crash_on_rm_pending", "1\n")
+        crashed = self.run_hook()
+        self.assertNotEqual(crashed.returncode, 0, crashed.stderr)
+        self.assertTrue((self.base / ".disabled").exists())
+        self.assertFalse((self.base / ".apply-pending").exists())
+        rerun = self.run_hook()
+        self.assertEqual(rerun.returncode, 0, rerun.stderr)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.log_messages(), ["start", "start"])
 
     def test_missing_manifest_logs_and_exits_safely(self):
         (self.base / tm.MANIFEST_NAME).unlink()

@@ -185,16 +185,9 @@ UnbindStep ==
 UnbindFinished ==
     /\ pc = "unbind_ui"
     /\ ui_index = 7
-    /\ pc' = "fd_rm_pending"
+    /\ pc' = "fd_write_disabled"
     /\ ui_index' = 0
     /\ UNCHANGED <<pending, disabled, mounted, tvstate, tvok, active_apply,
-                  interrupted, result>>
-
-FDRmPending ==
-    /\ pc = "fd_rm_pending"
-    /\ pending' = FALSE
-    /\ pc' = "fd_write_disabled"
-    /\ UNCHANGED <<disabled, mounted, tvstate, tvok, ui_index, active_apply,
                   interrupted, result>>
 
 FDWriteDisabled ==
@@ -202,11 +195,24 @@ FDWriteDisabled ==
     /\ disabled' = TRUE
     /\ active_apply' = FALSE
     /\ interrupted' = FALSE
-    /\ pc' = "fd_sync"
+    /\ pc' = "fd_sync_disabled"
     /\ UNCHANGED <<pending, mounted, tvstate, tvok, ui_index, result>>
 
+FDSyncDisabled ==
+    /\ pc = "fd_sync_disabled"
+    /\ pc' = "fd_rm_pending"
+    /\ UNCHANGED <<pending, disabled, mounted, tvstate, tvok, ui_index,
+                  active_apply, interrupted, result>>
+
+FDRmPending ==
+    /\ pc = "fd_rm_pending"
+    /\ pending' = FALSE
+    /\ pc' = "fd_sync_done"
+    /\ UNCHANGED <<disabled, mounted, tvstate, tvok, ui_index, active_apply,
+                  interrupted, result>>
+
 FDSyncDone ==
-    /\ pc = "fd_sync"
+    /\ pc = "fd_sync_done"
     /\ pc' = "done"
     /\ result' = "disabled"
     /\ UNCHANGED <<pending, disabled, mounted, tvstate, tvok, ui_index,
@@ -264,8 +270,9 @@ Next ==
     \/ FinalCheck
     \/ UnbindStep
     \/ UnbindFinished
-    \/ FDRmPending
     \/ FDWriteDisabled
+    \/ FDSyncDisabled
+    \/ FDRmPending
     \/ FDSyncDone
     \/ FinishOkRm
     \/ FinishOkDone

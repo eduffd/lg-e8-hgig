@@ -26,8 +26,9 @@ rotate_log() {
 
 finish_disabled() {
     unbind_ui
-    rm -f "$PENDING"
     : > "$DISABLED"
+    sync
+    rm -f "$PENDING"
     sync
     log "disabled: $*"
     exit 0
