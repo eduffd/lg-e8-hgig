@@ -37,28 +37,28 @@ Read the result with the pstack `/statechart` skill. Copy `BootHook.tla` and `Bo
 
 ## Coverage record
 
-Sync commit: `ce72fa71dd57dd09a0c79810dfb38f7c36ec2729`.
+Sync commit: `5718a84b1b572aa5d2f12ee23a7da15182335bde`.
 
 | Model action or definition | Code it describes |
 | --- | --- |
-| `Start` | `startup.sh:198-215`: base directory check, `.disabled` guard at line 205, `initctl`/`luna-send`/`python2` availability at lines 207-209, call to `active_complete` at line 211. |
-| `ActiveCheck` | `startup.sh:178-184` and `211-215`: `active_complete` requires `load_manifest`, `BIN` exists, `ui_pair_ok_all`, and `patch_check`. The model represents this as `mounted=UI_FILES` and `tvstate="live"`. |
-| `PendingCheck` | `startup.sh:217-219`: an existing `$PENDING` calls `finish_disabled "previous boot did not finish"`. |
-| `MarkPending` from `pc="validate"` | `startup.sh:221-252`: manifest existence/reload, required-file checks, `chmod`, TVservice SHA-256 check (assumed to pass), then `$PENDING` write and `sync`. |
-| `CaptureFg` | `startup.sh:254-255`: capture the original foreground app. |
-| `BindStep`, `BindFinished` | `startup.sh:90-98`, `146-152`, `257-261`: `bind_file` loop over the six `ui` manifest entries, including an existing-bound skip and a failed bind jumping to `unbind_ui`. |
-| `PatchStep` | `startup.sh:263-269` and `tvservice_inject.py`: `ensure_patch` at `350-420`, `stop_process` at `272-279`, `attach` at `282-298`, `call_function` at `311-347`. Outcomes map to the failure classes listed under assumptions. |
-| `RestartSettings` | `startup.sh:271-273`: `initctl restart SettingsService` and its `luna_until` wait. |
-| `RestartSam` | `startup.sh:275-277`: `initctl restart sam` and its `luna_until` wait. |
-| `RestoreAndSleep` | `startup.sh:279-282`: `restore_foreground` and `sleep 2`. |
-| `FinalCheck` | `startup.sh:283-287`: second `patch_check`, then `unbind_ui` or `finish_ok`. |
-| `UnbindStep`, `UnbindFinished` | `startup.sh:100-103`, `154-159`: `unbind_ui`/`unbind_file` over the six `ui` entries. |
-| `FDRmPending`, `FDWriteDisabled`, `FDSyncDone` | `startup.sh:27-33`: `finish_disabled` removes `$PENDING` (28), creates `$DISABLED` (29), syncs (30), logs (31), exits (32). |
-| `FinishOkRm`, `FinishOkDone` | `startup.sh:35-40`: `finish_ok` removes `$PENDING` (36), syncs (37), logs (38), exits (39). |
+| `Start` | `startup.sh:199-216`: base directory check, `.disabled` guard at line 206, `initctl`/`luna-send`/`python2` availability at lines 208-210, call to `active_complete` at line 212. |
+| `ActiveCheck` | `startup.sh:179-185` and `212-216`: `active_complete` requires `load_manifest`, `BIN` exists, `ui_pair_ok_all`, and `patch_check`. The model represents this as `mounted=UI_FILES` and `tvstate="live"`. |
+| `PendingCheck` | `startup.sh:218-220`: an existing `$PENDING` calls `finish_disabled "previous boot did not finish"`, which calls `unbind_ui` at line 28 before clearing the markers. |
+| `MarkPending` from `pc="validate"` | `startup.sh:222-253`: manifest existence/reload, required-file checks, `chmod`, TVservice SHA-256 check (assumed to pass), then `$PENDING` write and `sync`. |
+| `CaptureFg` | `startup.sh:255-256`: capture the original foreground app. |
+| `BindStep`, `BindFinished` | `startup.sh:91-99`, `147-153`, `258-261`: `bind_file` loop over the six `ui` manifest entries, including an existing-bound skip and a failed bind calling `finish_disabled`, which unbinds them. |
+| `PatchStep` | `startup.sh:263-268` and `tvservice_inject.py`: `ensure_patch` at `366-420`, `stop_process` at `272-279`, `attach` at `282-298`, `call_function` at `311-347`. Outcomes map to the failure classes listed under assumptions. |
+| `RestartSettings` | `startup.sh:270-272`: `initctl restart SettingsService` and its `luna_until` wait. |
+| `RestartSam` | `startup.sh:274-276`: `initctl restart sam` and its `luna_until` wait. |
+| `RestoreAndSleep` | `startup.sh:278-281`: `restore_foreground` and `sleep 2`. |
+| `FinalCheck` | `startup.sh:282-285`: second `patch_check`, then `finish_disabled` (which unbinds) or `finish_ok`. |
+| `UnbindStep`, `UnbindFinished` | `startup.sh:101-104`, `155-160`: `unbind_ui`/`unbind_file` over the six `ui` entries, called by `finish_disabled`. |
+| `FDRmPending`, `FDWriteDisabled`, `FDSyncDone` | `startup.sh:27-34`: `finish_disabled` calls `unbind_ui` (28), removes `$PENDING` (29), creates `$DISABLED` (30), syncs (31), logs (32), exits (33). |
+| `FinishOkRm`, `FinishOkDone` | `startup.sh:36-41`: `finish_ok` removes `$PENDING` (37), syncs (38), logs (39), exits (40). |
 | `Crash` | A kill, signal, or power loss between any two commands. Effects of already completed commands remain; bind mounts and tvservice memory remain until reboot. |
 | `Reboot` | A TV reboot clears bind mounts and tvservice memory (`mounted={}`, `tvstate="none"`, `tvok=TRUE`) and keeps `$PENDING` and `$DISABLED`. |
 | `Rerun` | A second invocation in the same boot without a reboot; bind mounts and tvservice memory survive. `e8_hgig.py:357-360` runs `startup.sh` directly, and an operator can rerun it manually. |
-| Disabled guard | `startup.sh:205`, checked before `active_complete` and before any apply step. |
+| Disabled guard | `startup.sh:206`, checked before `active_complete` and before any apply step. |
 
 ## Assumptions and bounds
 
@@ -70,47 +70,35 @@ Sync commit: `ce72fa71dd57dd09a0c79810dfb38f7c36ec2729`.
 - Log rotation, `luna_until` retries and liveness, foreground restoration logic, and wall-clock sleeps are omitted except as places where a crash can occur.
 - File writes are treated as durable once the modeled command completes. A power loss between a file write and its `sync` is not distinguished.
 
-The model has no size bound; TLC explores all reachable states. The current model reaches 10,090 distinct states in under a second.
+The model has no size bound; TLC explores all reachable states. The current model reaches 1,280 distinct states in under a second.
 
 ## Baseline findings at the sync commit
 
-At `ce72fa71dd57dd09a0c79810dfb38f7c36ec2729`, `DisabledFinality` holds. The other four invariants fail.
+At `5718a84b1b572aa5d2f12ee23a7da15182335bde`, `DisabledFinality` holds. `ExitAllOrNothing`, `InterruptedNoReapply`, `TvserviceResponsiveOnExit`, and `NoPartialPatchOnExit` fail. Running `check.py` exits 12 and reports `InterruptedNoReapply` first (667 states generated, 369 distinct states found). `/statechart` gives shortest paths of 20 steps for `InterruptedNoReapply` and 23 steps for each of the other three failing invariants.
 
-### 1. `ExitAllOrNothing`: interrupted run leaves UI bind mounts active while disabling
-
-Shortest path in code terms:
-
-1. The hook writes `.apply-pending`, then begins `bind_ui` and bind-mounts the first settings file.
-2. The hook process is killed or exits mid-bind.
-3. The hook runs again in the same boot (installer direct apply or manual rerun).
-4. `active_complete` is false; `$PENDING` exists, so `startup.sh:217-219` calls `finish_disabled "previous boot did not finish"`.
-5. `finish_disabled` removes `.apply-pending`, creates `.disabled`, and exits without calling `unbind_ui`. The UI file stays bind-mounted while tvservice is unpatched.
-
-Root cause: `startup.sh:217-219` calls `finish_disabled` without unbinding UI mounts; `finish_disabled` (`startup.sh:27-33`) does not unbind them either.
-
-### 2. `InterruptedNoReapply`: crash between removing `.apply-pending` and creating `.disabled` loses the boot-loop guard
+### 1. `InterruptedNoReapply`: crash between removing `.apply-pending` and creating `.disabled` loses the boot-loop guard
 
 Shortest path in code terms:
 
-1. An apply reaches a failure branch and calls `finish_disabled`.
-2. `startup.sh:28` removes `$PENDING`; the process is killed (or crashes) before `startup.sh:29` creates `$DISABLED`.
+1. A bind failure calls `finish_disabled`.
+2. `startup.sh:29` removes `$PENDING`. The process is killed or crashes before `startup.sh:30` creates `$DISABLED`.
 3. A later run sees both markers absent. `active_complete` is false and `$PENDING` is absent, so the hook proceeds through validation and writes `.apply-pending` again instead of disabling.
 
-Root cause: `finish_disabled` removes `$PENDING` before writing `$DISABLED` (`startup.sh:28-29`). On a power loss, whether the unsynced removal survives depends on the filesystem; the model treats completed commands as durable and does not model the sync window.
+Root cause: `finish_disabled` removes `$PENDING` before writing `$DISABLED` (`startup.sh:29-30`). On a power loss, whether the unsynced removal survives depends on the filesystem. The model treats completed commands as durable and does not model the sync window. Tracked in issue #11.
 
-### 3. `TvserviceResponsiveOnExit`: a failed attach leaves tvservice stopped
+### 2. `TvserviceResponsiveOnExit`: a failed attach leaves tvservice stopped
 
-Shortest path in code terms: after all UI files are bound, `python2 tvservice_inject.py ensure` fails inside `attach`, then `startup.sh:264-268` unbinds the UI files and disables the hook, leaving tvservice stopped.
+Shortest path in code terms: after all UI files are bound, `python2 tvservice_inject.py ensure` fails inside `attach`. `startup.sh:264-267` calls `finish_disabled`, which unbinds the UI files and disables the hook, leaving tvservice stopped.
 
-Root cause: `stop_process` (`tvservice_inject.py:272-279`) sends `SIGSTOP` before its timeout check, and `attach` (`tvservice_inject.py:282-298`) calls `stop_process` and `ptrace(PTRACE_ATTACH)` at lines 283-284 outside its cleanup `try`. `ensure_patch` calls `attach` at line 372 before its `try/finally` detach at lines 373 and 414-415. A `stop_process` timeout or a `PTRACE_ATTACH` failure raises with no `SIGCONT`.
+Root cause: `stop_process` (`tvservice_inject.py:272-279`) sends `SIGSTOP` before its timeout check. `attach` (`tvservice_inject.py:282-298`) calls `stop_process` and `ptrace(PTRACE_ATTACH)` at lines 283-284 outside its cleanup `try`. `ensure_patch` calls `attach` at line 372 before its `try/finally` detach at lines 373 and 414-415. A `stop_process` timeout or a `PTRACE_ATTACH` failure raises with no `SIGCONT`. Tracked in issue #12.
 
-### 4. `NoPartialPatchOnExit`: a failed live patch leaves tvservice partly patched
+### 3. `NoPartialPatchOnExit` and `ExitAllOrNothing`: a failed live patch leaves tvservice partly patched
 
-Shortest path in code terms: after all UI files are bound, `ensure_patch` maps the cave and patches the four sites, then a `call_function` call raises; `startup.sh:264-268` unbinds the UI files and disables the hook, but the cave mapping and new site bytes remain in tvservice memory.
+Shortest path in code terms: after all UI files are bound, `ensure_patch` maps the cave and patches the four sites, then a `call_function` call raises. `startup.sh:264-267` calls `finish_disabled`, which unbinds the UI files and disables the hook, but the cave mapping and new site bytes remain in tvservice memory. The same partial state breaks `ExitAllOrNothing` because the settings mounts are gone while tvservice is neither stock nor live-patched.
 
-Root cause: in `tvservice_inject.py:397-415`, `write_mem` at line 403 can partially write and raise before `written.append` at line 404, and rollback at lines 407-413 swallows restore failures. The anonymous cave mapping from lines 381-396 is never unmapped on failure, and `ranges_overlap` at lines 375-376 blocks a later attempt in the same process. The calls loop at lines 416-417 and the final `check_state` at line 418 run outside the rollback `try`, so a call or verification failure leaves the cave and sites patched.
+Root cause: in `tvservice_inject.py:397-415`, `write_mem` at line 403 can partially write and raise before `written.append` at line 404, and rollback at lines 407-413 swallows restore failures. The anonymous cave mapping from lines 381-396 is never unmapped on failure, and `ranges_overlap` at lines 375-376 blocks a later attempt in the same process. The calls loop at lines 416-417 and the final `check_state` at line 418 run outside the rollback `try`, so a call or verification failure leaves the cave and sites patched. Tracked in issue #13.
 
-The TLC shortest paths for findings 3 and 4 include the finding-1 crash/rerun because that path is shorter. Both also have direct paths without a rerun: six binds, a failing `PatchStep`, six unbinds, `finish_disabled`, and exit.
+Findings 2 and 3 have direct failure paths with no crash or rerun.
 
 ## Tell a model error from a code finding
 
@@ -123,7 +111,7 @@ The TLC shortest paths for findings 3 and 4 include the finding-1 crash/rerun be
 Check drift against the sync commit:
 
 ```sh
-git diff ce72fa71dd57dd09a0c79810dfb38f7c36ec2729 -- startup.sh tvservice_inject.py tv_model.py e8_hgig.py
+git diff 5718a84b1b572aa5d2f12ee23a7da15182335bde -- startup.sh tvservice_inject.py tv_model.py e8_hgig.py
 ```
 
 If the diff is empty, the model still describes the covered code. If it is not empty, and you are not updating the model as part of this change, use the pstack `/maintain-formal-verification-skill` skill to bring the verification back in line before relying on it. When updating it yourself:
