@@ -37,7 +37,7 @@ Read the result with the pstack `/statechart` skill. Copy `BootHook.tla` and `Bo
 
 ## Coverage record
 
-Sync commit: `f0ee9d1a3f749a572fbdf4e54310a40be5ca24f3`.
+Sync commit: `ebe5b9c004e293b6f3c255e856c620edf2ddf4fa`.
 
 | Model action or definition | Code it describes |
 | --- | --- |
@@ -47,7 +47,7 @@ Sync commit: `f0ee9d1a3f749a572fbdf4e54310a40be5ca24f3`.
 | `MarkPending` from `pc="validate"` | `startup.sh:223-254`: manifest existence/reload, required-file checks, `chmod`, TVservice SHA-256 check (assumed to pass), then `$PENDING` write and `sync`. |
 | `CaptureFg` | `startup.sh:256-257`: capture the original foreground app. |
 | `BindStep`, `BindFinished` | `startup.sh:92-100`, `148-154`, `259-262`: `bind_file` loop over the six `ui` manifest entries, including an existing-bound skip and a failed bind calling `finish_disabled`, which unbinds them. |
-| `PatchStep` | `startup.sh:264-269` and `tvservice_inject.py`: `ensure_patch` at `476-548`, rollback helpers at `388-473`, `stop_process` at `281-295`, `attach` at `298-320`, `call_function` at `333-370`. Outcomes map to success or clean failure under assumptions. |
+| `PatchStep` | `startup.sh:264-269` and `tvservice_inject.py`: `ensure_patch` at `477-549`, rollback helpers at `389-474`, `stop_process` at `281-295`, `attach` at `298-320`, `call_function` at `333-371`. Outcomes map to success or clean failure under assumptions. |
 | `RestartSettings` | `startup.sh:271-273`: `initctl restart SettingsService` and its `luna_until` wait. |
 | `RestartSam` | `startup.sh:275-277`: `initctl restart sam` and its `luna_until` wait. |
 | `RestoreAndSleep` | `startup.sh:279-282`: `restore_foreground` and `sleep 2`. |
@@ -75,9 +75,11 @@ The model has no size bound; TLC explores all reachable states. The current mode
 
 ## Findings at the sync commit
 
-Under the assumptions above, at `f0ee9d1a3f749a572fbdf4e54310a40be5ca24f3` all five invariants hold. Running `python3 .claude/skills/boot-hook/check.py` exits 0 with 922 states generated and 457 distinct states found. `/statechart` reports `ExitAllOrNothing`, `InterruptedNoReapply`, `TvserviceResponsiveOnExit`, `NoPartialPatchOnExit`, `DisabledFinality`, and `NoDeadlock` hold, and writes the state graph. Issues #10, #11, #12, and #13 are fixed.
+Under the assumptions above, at `ebe5b9c004e293b6f3c255e856c620edf2ddf4fa` all five invariants hold. Running `python3 .claude/skills/boot-hook/check.py` exits 0 with 922 states generated and 457 distinct states found. `/statechart` reports `ExitAllOrNothing`, `InterruptedNoReapply`, `TvserviceResponsiveOnExit`, `NoPartialPatchOnExit`, `DisabledFinality`, and `NoDeadlock` hold, and writes the state graph. Issues #10, #11, #12, and #13 are fixed.
 
 Issue #13 is fixed for modeled failures: `ensure_patch` journals the cave mapping, attempted site restores, and call undo actions before each mutation. On failure it restores attempted site bytes, unmaps the cave when all earlier undo actions succeeded, re-registers the stock enum table when an enum registration call may have run, and propagates rollback failures with the original error. `PatchStep` no longer allows a `partial` tvservice outcome; rollback failures and refresh tone-map state are not modeled.
+
+Issue #18 is fixed as a ptrace cleanup detail outside the model: `call_function` reads registers into a separate `UserRegs` and assigns `orig` only after `PTRACE_GETREGS` succeeds, so a failed initial read skips the restore `SETREGS`. The hook-level outcomes do not change.
 
 ## Tell a model error from a code finding
 
@@ -90,7 +92,7 @@ Issue #13 is fixed for modeled failures: `ensure_patch` journals the cave mappin
 Check drift against the sync commit:
 
 ```sh
-git diff f0ee9d1a3f749a572fbdf4e54310a40be5ca24f3 -- startup.sh tvservice_inject.py hgig_patch.py tv_model.py e8_hgig.py
+git diff ebe5b9c004e293b6f3c255e856c620edf2ddf4fa -- startup.sh tvservice_inject.py hgig_patch.py tv_model.py e8_hgig.py
 ```
 
 If the diff is empty, the model still describes the covered code. If it is not empty, and you are not updating the model as part of this change, use the pstack `/maintain-formal-verification-skill` skill to bring the verification back in line before relying on it. When updating it yourself:
