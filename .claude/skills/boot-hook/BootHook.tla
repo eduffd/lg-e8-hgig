@@ -64,9 +64,11 @@ ActiveCheck ==
 PendingCheck ==
     /\ pc = "pending_check"
     /\ IF pending
-       THEN pc' = "fd_rm_pending"
-       ELSE pc' = "validate"
-    /\ UNCHANGED <<pending, disabled, mounted, tvstate, tvok, ui_index,
+       THEN /\ pc' = "unbind_ui"
+            /\ ui_index' = 1
+       ELSE /\ pc' = "validate"
+            /\ ui_index' = ui_index
+    /\ UNCHANGED <<pending, disabled, mounted, tvstate, tvok,
                   active_apply, interrupted, result>>
 
 MarkPending ==
